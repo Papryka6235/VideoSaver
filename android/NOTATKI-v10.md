@@ -1,0 +1,173 @@
+# VideoSaver v1.0 — notatki techniczne
+
+Data: 2026-12-12. Pakiet `pl.antoni.videosaver`, versionName 1.0, versionCode 1,
+minSdk 26, targetSdk 36, tylko arm64-v8a (Galaxy A25 5G Antoniego).
+
+## Decyzje techniczne
+
+### Zamiana frameworków z briefu na natywne odpowiedniki (uczciwie)
+Brief prosił o Jetpack Compose / Room / Media3 (ExoPlayer) / WorkManager.
+W środowisku budowy Muse **Gradle daemon nie działa** (jak przy ReflexX, AmazonDealz,
+DealHunterze), więc APK buduje się ręcznie: aapt2 → kotlinc → d8 → zipalign → apksigner.
+Zależności Compose/Room/Media3/WorkManager to dziesiątki AAR-ów z zasobami i manifest
+mergerem — ręczne składanie ich bez Gradle jest kruche. Dlatego funkcjonalnie równoważne
+natywne odpowiedniki:
+
+| Brief | v1.0 | Uwagi |
+|---|---|---|
+| Jetpack Compose | natywne widoki Kotlin (UI programowe) | ten sam ciemny motyw, akcent różowo-czerwony, zaokrąglenia, animacje przejść |
+| Room | SQLite (SQLiteOpenHelper) | tabele `media`, `history` |
+| Media3/ExoPlayer | VideoView/MediaPlayer | pełny ekran, przewijanie, głośność/jasność, wznawianie pozycji |
+| WorkManager | foreground Service (`dataSync`) | kolejka sekwencyjna, powiadomienie z postępem i Anuluj, wake lock |
+| FileProvider (AndroidX) | własny ContentProvider `ShareProvider` | udostępnia tylko pliki z prywatnej biblioteki, tylko po akcji użytkownika |
+
+Pliki Gradle (`settings.gradle`, `build.gradle`, `app/build.gradle`) są w projekcie —
+w Android Studio projekt zbuduje się normalnie (te same zależności silnika).
+
+### Silnik pobierania
+- **youtubedl-android 0.18.1** (`library` + `ffmpeg` + `common`) z Maven Central —
+  ta sama biblioteka co w Seal; w środku yt-dlp **2025.11.12** (zipapp w `res/raw/ytdlp`),
+  Python i FFmpeg jako biblioteki natywne. Do APK trafia tylko `arm64-v8a`.
+- Skanowanie klas biblioteki pokazało brak referencji do AndroidX (mimo zależności
+  w POM) — w APK są tylko faktycznie potrzebne JAR-y: Jackson (databind/core/annotations),
+  commons-io, commons-compress, kotlin-stdlib. Dzięki temu APK to ok. 54 MB zamiast
+  ponad 190 MB z wszystkimi ABI.
+- Manifest: `extractNativeLibs="true"` (wymóg biblioteki), INTERNET,
+  ACCESS_NETWORK_STATE, POST_NOTIFICATIONS, FOREGROUND_SERVICE(_DATA_SYNC), WAKE_LOCK.
+- Inicjalizacja YoutubeDL + FFmpeg w tle przy starcie; status silnika widoczny na
+  ekranie głównym i w zakładce Więcej. Automatyczna aktualizacja yt-dlp (kanał nightly)
+  przy pierwszym uruchomieniu i co 7 dni + przycisk ręcznej aktualizacji.
+  Błąd inicjalizacji/aktualizacji nie crashuje aplikacji — biblioteka, odtwarzacz
+  i import działają dalej.
+- Podgląd: `YoutubeDL.getInfo(url)` (tytuł, miniatura, czas, autor, realne wysokości
+  formatów). Bezpośrednie linki do plików: podgląd z nagłówków HTTP (HEAD) i pobieranie
+  własnym silnikiem HTTP (postęp/prędkość/ETA/anulowanie) — ścieżka pewna i fallback.
+- MP4: selektor `bestvideo[height<=H][ext=mp4]+bestaudio[ext=m4a]/best[height<=H][ext=mp4]/…`
+  + `--merge-output-format mp4`; MP3: `bestaudio/best` + `--extract-audio --audio-format mp3
+  --audio-quality 0`. Zawsze `--no-playlist`. Wyjście do prywatnego folderu z sanityzowaną,
+  unikalną nazwą pliku.
+- Postęp z callbacku `execute(request, processId, callback)` (procent, ETA, prędkość
+  parsowana z linii logu); anulowanie przez `destroyProcessById`. Błędy mapowane na
+  czytelne komunikaty po polsku (prywatny/wiekowy/logowanie/403/sieć/…).
+
+### Prywatna biblioteka (priorytet briefu)
+- Pliki: `filesDir/videos`, miniatury `filesDir/thumbs`, metadane SQLite.
+  Nic nie trafia do galerii automatycznie; eksport tylko na żądanie przez MediaStore
+  (`Movies/VideoSaver`, `Music/VideoSaver`, `IS_PENDING` na API 29+), pojedynczo i wsadowo.
+- Udostępnianie przez własny provider (grant URI), zmiana nazwy (plik + baza),
+  usuwanie z potwierdzeniem, sortowanie/filtry/wyszukiwarka, rozmiar pliku,
+  łączna zajętość i wolne miejsce (StatFs).
+- Import z telefonu przez SAF (`ACTION_OPEN_DOCUMENT`, wiele plików) — kopia do biblioteki,
+  oryginał nietknięty, miniatura i czas z `MediaMetadataRetriever`.
+
+### Interfejs
+- Ciemny motyw czarny/grafit, akcent `#FF2E63 → #FF6B35`, zaokrąglone karty i przyciski,
+  dolna nawigacja Strona główna / Pobrane / Więcej z równymi ikonami i bezpiecznym
+  marginesem nad paskiem systemowym (insets). 3 motywy (różowo-czerwony, fioletowy,
+  turkusowy) zapisywane w ustawieniach.
+- Ikona adaptacyjna: ciemne tło, różowy znak play z białą strzałką pobierania
+  (wektor + podgląd `assets/videosaver-icon.png`).
+- Udostępnianie linku do aplikacji: `ACTION_SEND text/plain` → podgląd od razu.
+- Ustawienia: domyślna jakość/format, powiadomienia, oszczędzanie danych (cap 480p),
+  tylko Wi-Fi (realnie sprawdzane przed pobraniem), lokalizacja zapisu (informacja
+  o prywatnym folderze + eksporcie), zarządzanie pamięcią, historia (sukcesy/błędy,
+  czyszczenie nieudanych i całej), pomoc, polityka prywatności, o aplikacji (GPL-3.0).
+
+## Weryfikacja przed dostawą (co naprawdę sprawdzono)
+- **Testy logiki na JVM: 66 OK / 0 FAIL** (`tests/LogicTest.kt`): rozpoznawanie platform,
+  wyciąganie URL, sanityzacja i unikalność nazw, formatowanie rozmiaru/czasu/ETA,
+  selektory formatów yt-dlp, cap jakości, dostępne wysokości, parsowanie prędkości
+  z logu, filtrowanie/sortowanie, komunikaty błędów, MIME.
+- **Silnik na hoście:** binarka yt-dlp z AAR (2025.11.12) uruchomiona pod Pythonem hosta;
+  na lokalnym serwerze HTTP z wygenerowaną próbką MP4 zweryfikowano dokładnie te same
+  selektory co w aplikacji: pobranie MP4 (720p selector + merge) oraz ekstrakcję MP3
+  przez FFmpeg. Format linii postępu zgodny z parserem prędkości.
+- **APK:** podpis v2+v3 (`apksigner verify` OK), `aapt2 dump badging`
+  (pakiet/wersja/min/target), zawartość APK (dex, `lib/arm64-v8a/*`, `res/raw/ytdlp`),
+  manifest (`extractNativeLibs=true`, typ serwisu, provider). Własny keystore
+  `build-manual/videosaver.keystore` (hasła w `signing.properties`, poza README) —
+  zachowany do aktualizacji. `build-manual/build.sh` odtwarzalny (pobiera brakujące
+  zależności z Maven Central).
+- **NIE zweryfikowano bez telefonu:** pierwsze prawdziwe pobranie z YouTube/TikToka/
+  Instagrama (inicjalizacja Pythona/FFmpeg na urządzeniu, ewentualne blokady platform,
+  PO token YouTube), wygląd UI na ekranie A25, odtwarzacz, eksport do galerii,
+  powiadomienia. To sprawdza Antoni wg listy poniżej — nie twierdzimy, że pobieranie
+  z platform działa, dopóki nie przejdzie testu na telefonie.
+
+## Znane ograniczenia
+- Filmy prywatne, wiekowe, wymagające logowania/cookies — nie pobiorą się
+  (świadomie, bez omijania zabezpieczeń). Komunikat w aplikacji mówi to wprost.
+- YouTube czasem wymaga PO tokena / blokuje część formatów; aktualizacja silnika
+  (nightly) zwykle pomaga, ale nie gwarantuje działania każdej platformy zawsze.
+- Brak publikacji w Google Play (polityka sklepu dla downloaderów) — dystrybucja APK.
+- Odtwarzacz MediaPlayer: nietypowe kodeki/kontenery (część MKV/AV1) mogą się nie
+  odtwarzać w aplikacji mimo poprawnego pobrania.
+- Tylko arm64-v8a (świadomie, mniejszy APK); na telefonach 32-bitowych nie zadziała.
+- Lokalizacja zapisu jest stała (prywatny folder aplikacji) — to wymóg priorytetu
+  briefu; „wybór lokalizacji” realizuje eksport do galerii.
+
+## Lista testów dla Antoniego (Galaxy A25 5G)
+1. Instalacja APK (zgoda na instalację z tego źródła), ikona na ekranie głównym.
+2. Pierwsze uruchomienie: zgoda na powiadomienia; status silnika zmienia się na
+   „gotowy/aktualny” (pierwsza aktualizacja yt-dlp może potrwać kilkanaście sekund).
+3. Link z YouTube: „Sprawdź link” (podgląd + jakości), potem „Pobierz” MP4 720p —
+   postęp %, prędkość, ETA; po zakończeniu plik w zakładce Pobrane.
+4. Ten sam lub inny link jako MP3 — plik audio z okładką w bibliotece.
+5. Link z TikToka (i ewentualnie Instagrama) — podgląd i pobranie.
+6. Bezpośredni link do pliku MP4 — podgląd z rozmiarem i pobranie.
+7. Anulowanie w trakcie pobierania (przycisk w aplikacji i akcja w powiadomieniu);
+   brak pliku .part w bibliotece, wpis „anulowano” w historii.
+8. Zamknięcie aplikacji podczas pobierania — pobieranie trwa w tle, powiadomienie
+   o zakończeniu.
+9. Biblioteka po restarcie telefonu/aplikacji — pliki i miniatury na miejscu;
+   **przed eksportem pliku nie ma w galerii**.
+10. „Zapisz w galerii” pojedynczo i wsadowo (przytrzymaj karty) — album VideoSaver
+    w galerii; udostępnianie pliku; zmiana nazwy; usuwanie.
+11. Odtwarzacz: play/pauza, przewijanie, ±10 s, głośność, jasność, pełny ekran,
+    wyjście w połowie i wznowienie od zapamiętanej pozycji; MP3 z okładką.
+12. Udostępnij link z aplikacji YouTube do VideoSaver — podgląd pojawia się od razu.
+13. Import pliku z telefonu; wyszukiwarka, filtry, sortowanie; motyw w ustawieniach;
+    tryb „tylko Wi-Fi” przy wyłączonym Wi-Fi pokazuje czytelny błąd.
+
+## v1.0.1 (2026-12-12, po zrzutach Antoniego z Galaxy A25)
+
+Uwaga Antoniego: „Za dużo pustego miejsca zostawiasz, najlepiej jakby wszystko
+bez przewijania w dół na głównej się zmieściło”. Na zrzutach v1.0 działała
+(silnik zaktualizowany do 2026.12.10.232943, platforma rozpoznana: YouTube),
+ale karta linku i karta formatu były ogromne, pole linku niewidoczne,
+a przycisku MP3 nie było widać.
+
+**Przyczyna (nie kosmetyka):** pomocnicza funkcja `lp()` domyślnie ustawiała
+szerokość `MATCH_PARENT`. W poziomych wierszach przycisk „Wklej” wypychał pole
+linku do zerowej szerokości (długi URL zawijał się w niewidocznym polu
+i rozciągał kartę w pionie), a chip MP3 był wypychany poza ekran i jego
+zawijany tekst rozciągał kartę „Format”. Poprawka: `lpWrap()`/`lpWeight()`
+dla dzieci wierszy poziomych (ekran główny, filtry biblioteki, podgląd,
+pobierania) + ostrzeżenie w komentarzu przy `lp()`.
+
+**Kompaktowy ekran główny** (ten sam styl, dolny pasek bez zmian):
+nagłówek 42 dp, tytuł 20 sp maks. 2 linie, opis maks. 2 linie, chipy źródeł
+33 dp, karta linku z polem 54 dp (maks. 2 linie, placeholder) i przyciskiem
+„Wklej” 84×54 dp w tym samym wierszu, „Rozpoznano: …” w wierszu tytułu karty,
+format jako segmented MP4/MP3 obok siebie (oba widoczne, wybrany w gradiencie),
+jakość w jednym wierszu z etykietą, „Sprawdź link”/„Pobierz” 50 dp w wierszu,
+import 44 dp, status silnika i zastrzeżenie po jednej linii.
+Podgląd kompaktowy (miniatura 96×60 dp, tytuł maks. 2 linie); gdy pojawia się
+podgląd albo aktywne pobieranie, wstęp (tytuł/opis/źródła) się zwija, więc
+ekran nadal mieści się bez przewijania. ScrollView zostaje tylko jako
+zabezpieczenie na mniejsze ekrany/klawiaturę. Przy okazji: kompaktowe wiersze
+aktywnych pobrań (anulowanie jako chip), mniejsze paddingi kart i wierszy
+ustawień; Pobrane/Więcej/odtwarzacz sprawdzone — nie miały rozciągniętych kart
+(poza chipami filtrów, poprawionymi na `lpWrap()`).
+
+**Budżet wysokości ekranu głównego (dp):** padding 24 + nagłówek 42 +
+tytuł 58 + opis 37 + źródła 43 + karta linku 115 + format/jakość 127 +
+akcje 60 + import 52 + status 26 + zastrzeżenie 19 ≈ **607 dp** przy
+ok. 640–700 dp dostępnych na Galaxy A25 (1080×2340 minus pasek statusu,
+dolny pasek aplikacji i pasek systemowy). Z podglądem: wstęp zwinięty
+(−138 dp), podgląd +90 dp ⇒ ok. 559 dp.
+
+versionName 1.0.1, versionCode 2, ten sam pakiet i keystore — aktualizacja
+z zachowaniem danych i biblioteki. Testy logiki nadal 66 OK / 0 FAIL.
+Do sprawdzenia przez Antoniego: cała główna bez przewijania, widoczne pole
+linku i przycisk MP3, podgląd po „Sprawdź link”.

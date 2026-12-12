@@ -1,0 +1,18 @@
+{
+  "author": "Antoni",
+  "description": "VideoSaver — prywatna biblioteka filmów dla macOS (wersja osobista, poza App Store)",
+  "devDependencies": {
+    "@electron/packager": "18.4.4",
+    "@electron/universal": "2.0.3",
+    "electron": "32.3.3"
+  },
+  "license": "GPL-3.0",
+  "main": "src/main.js",
+  "name": "videosaver-mac",
+  "scripts": {
+    "package": "bash tools/build.sh",
+    "start": "electron .",
+    "test": "node tests/logic.test.js"
+  },
+  "version": "1.0.1"
+}

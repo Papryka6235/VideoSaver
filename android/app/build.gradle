@@ -1,0 +1,36 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+}
+
+android {
+    namespace "pl.antoni.videosaver"
+    compileSdk 36
+    defaultConfig {
+        applicationId "pl.antoni.videosaver"
+        minSdk 26
+        targetSdk 36
+        versionCode 2
+        versionName "1.0.1"
+        ndk { abiFilters "arm64-v8a" }
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    packagingOptions {
+        jniLibs { useLegacyPackaging true } // extractNativeLibs dla youtubedl-android
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    // Silnik pobierania (ten sam co w Seal): yt-dlp + FFmpeg na telefonie.
+    // UWAGA: biblioteka jest na licencji GPL-3.0, więc VideoSaver też jest GPL-3.0.
+    implementation "io.github.junkfood02.youtubedl-android:library:0.18.1"
+    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1"
+    implementation "io.github.junkfood02.youtubedl-android:common:0.18.1"
+    // Interfejs, baza (SQLite), odtwarzacz (VideoView/MediaPlayer) i pobieranie w tle
+    // (foreground Service) są natywne — bez Compose/Room/Media3/WorkManager,
+    // patrz NOTATKI-v10.md (powód: Gradle daemon nie działa w środowisku budowy Muse).
+}

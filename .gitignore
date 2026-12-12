@@ -1,0 +1,14 @@
+node_modules/
+dist/
+staging/
+bin/
+build/
+build-manual/
+*.apk
+*.apk.idsig
+*.zip
+*.keystore
+*.jks
+signing.properties
+local.properties
+.DS_Store
