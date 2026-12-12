@@ -8,28 +8,31 @@ Silnik pobierania: [yt-dlp](https://github.com/yt-dlp/yt-dlp) + [ffmpeg](https:/
 
 # ⬇️ Jak pobrać aplikację
 
-Gotowe paczki są w zakładce **[Releases](https://github.com/Papryka6235/VideoSaver/releases)**:
+## 🍎 Mac — pobierz tutaj
 
-- **Mac:** `VideoSaver-mac-universal.zip`
-- **Android:** `videosaver.apk`
+### [⬇️ Pobierz VideoSaver na Maca (ZIP)](https://github.com/Papryka6235/VideoSaver/releases/latest/download/VideoSaver-mac-universal.zip)
 
-## Instalacja na Macu
-
-Wymagania: **macOS Catalina 10.15 lub nowszy**, procesor Intel albo Apple Silicon (M1/M2/M3/M4) — jedna paczka działa na obu.
-
-1. Pobierz `VideoSaver-mac-universal.zip` z [Releases](https://github.com/Papryka6235/VideoSaver/releases).
-2. Kliknij plik dwukrotnie, żeby go rozpakować — powstanie **VideoSaver.app**.
+**Kroki, żeby aplikacja działała:**
+1. Pobierz plik ZIP z linku powyżej.
+2. Kliknij go dwukrotnie, żeby rozpakować — powstanie **VideoSaver.app**.
 3. Przeciągnij **VideoSaver.app** do folderu **Aplikacje**.
-4. Pierwsze uruchomienie: kliknij aplikację **prawym przyciskiem** (albo z klawiszem Control) → **Otwórz** → jeszcze raz **Otwórz**. macOS pyta, bo aplikacja jest spoza App Store — to normalne, potem otwiera się już zwyczajnie.
+4. Pierwsze otwarcie: kliknij aplikację **prawym przyciskiem** (albo z klawiszem Control) → **Otwórz** → jeszcze raz **Otwórz**. macOS pyta, bo aplikacja jest spoza App Store — to normalne, potem otwiera się już zwyczajnie.
 5. Gdyby macOS dalej blokował: menu Apple  → **Ustawienia systemowe** → **Prywatność i ochrona** → na dole **Otwórz mimo to**.
+6. Wymagany **macOS Catalina 10.15 lub nowszy**; działa na procesorach Intel i Apple Silicon (M1/M2/M3/M4) — jedna paczka na oba.
+7. Wklej link do filmu, wybierz **MP4/MP3** i jakość, kliknij **Pobierz**. Gotowy plik znajdziesz w zakładce **Pobrane**.
 
-## Instalacja na Androidzie
+## 📱 Android — pobierz tutaj
 
-Wymagania: Android 8.0 lub nowszy, procesor **arm64** (większość współczesnych telefonów, np. Samsung Galaxy A25).
+### [⬇️ Pobierz VideoSaver na Androida (APK)](https://github.com/Papryka6235/VideoSaver/releases/latest/download/videosaver.apk)
 
-1. Pobierz `videosaver.apk` z [Releases](https://github.com/Papryka6235/VideoSaver/releases) na telefon.
+**Kroki, żeby aplikacja działała:**
+1. Pobierz plik APK z linku powyżej na telefon.
 2. Otwórz plik i zezwól na instalację z tego źródła, jeśli telefon o to poprosi.
-3. Aplikacja jest spoza Google Play — aktualizacje instalujesz tak samo, nowszy APK zachowuje dane i bibliotekę.
+3. Przy ostrzeżeniu Play Protect wybierz **„Zainstaluj mimo to”** — aplikacja jest spoza Google Play.
+4. Otwórz aplikację i zezwól na powiadomienia, żeby widzieć postęp pobierania.
+5. Wklej link do filmu, wybierz **MP4/MP3** i jakość, kliknij **Pobierz**. Wymagany Android 8.0 lub nowszy i procesor arm64 (większość współczesnych telefonów, np. Samsung Galaxy A25).
+
+Wszystkie wydania: [github.com/Papryka6235/VideoSaver/releases](https://github.com/Papryka6235/VideoSaver/releases)
 
 ---
 
