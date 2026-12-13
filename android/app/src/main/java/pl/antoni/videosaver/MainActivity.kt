@@ -38,6 +38,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -64,18 +65,29 @@ val PALETTES = listOf(
 class MainActivity : Activity() {
     private lateinit var store: Store
     private lateinit var prefs: Prefs
+    private lateinit var uiPrefs: UiPrefs
     private val io = Executors.newCachedThreadPool()
     private var pal: Palette = PALETTES[0]
 
-    private var tab = 0 // 0 główna, 1 pobrane, 2 więcej
+    private var tab = 0 // 0 główna, 1 pobieranie, 2 biblioteka, 3 narzędzia, 4 ustawienia
     private lateinit var contentBox: FrameLayout
+    private lateinit var bannerBox: LinearLayout
     private lateinit var navBox: LinearLayout
     private val navItems = mutableListOf<LinearLayout>()
 
     // ekran główny
     private var linkText = ""
-    private var selectedFormat = "mp4"
+    private var selectedFormat = "mp4" // mp4/mkv albo format audio mp3/m4a/opus/flac/wav
     private var selectedHeight = 0
+    private var optionsExpanded = false
+    private var sectionStartText = ""
+    private var sectionEndText = ""
+    private var optionsPanel: LinearLayout? = null
+    private var pendingSubtitleItemId: Long = -1L
+    private var selectedFolderId: Long? = -2L // -2 wszystkie, null bez folderu
+    private var selectedTag: String? = null
+    private var hiddenUnlocked = false
+    private var appUnlocked = false
     private var preview: Preview? = null
     private var previewForUrl: String? = null
     private var previewLoading = false
@@ -96,6 +108,7 @@ class MainActivity : Activity() {
     private var sort = LibrarySort.NEWEST
     private val selectedIds = mutableSetOf<Long>()
     private var libraryListBox: LinearLayout? = null
+    private var managerBox: LinearLayout? = null
     private var selectionBar: LinearLayout? = null
     private val thumbCache = mutableMapOf<String, Bitmap>()
 
@@ -105,13 +118,20 @@ class MainActivity : Activity() {
     private val downloadListener: () -> Unit = {
         runOnUiThread {
             refreshDownloadsBox()
-            if (tab == 1 && DownloadManager.current == null) refreshLibraryList()
+            if (tab == 2 && DownloadManager.current == null) refreshLibraryList()
+            if (tab == 1) refreshManagerBox()
         }
     }
 
     companion object {
         private const val REQ_IMPORT = 41
         private const val REQ_NOTIFICATIONS = 42
+        private const val REQ_BACKUP_EXPORT = 43
+        private const val REQ_BACKUP_IMPORT = 44
+        private const val REQ_LINKS_IMPORT = 45
+        private const val REQ_LINKS_EXPORT = 46
+        private const val REQ_SUBTITLE_IMPORT = 47
+        private const val REQ_EXPORT_TREE = 48
     }
 
     // ---------- pomocnicze UI ----------
@@ -196,20 +216,28 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         prefs = Prefs(this)
-        pal = PALETTES[prefs.theme.coerceIn(0, PALETTES.lastIndex)]
-        selectedFormat = prefs.defaultFormat
+        uiPrefs = UiPrefs(this)
+        pal = UiPrefs.effectivePalette(this, prefs, uiPrefs)
+        selectedFormat = if (prefs.defaultFormat == "mp3") prefs.audioFormat else prefs.videoContainer
         selectedHeight = prefs.defaultQuality
         buildRoot()
         Engine.addListener(engineListener)
         DownloadManager.addListener(downloadListener)
         Engine.initAsync(this)
+        DownloadManager.resumeRestored(this)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
         }
         handleIncomingIntent(intent)
-        renderTab(0)
+        if (prefs.pinHash.isNotBlank() && !appUnlocked) {
+            showLockScreen()
+        } else renderTab(0)
+        // reklamy: zgoda przy pierwszym uruchomieniu, potem banner (Biblioteka/Ustawienia)
+        if (prefs.adsConsent < 0) {
+            window?.decorView?.postDelayed({ if (!isFinishing) showAdsConsentDialog { startAds() } }, 700)
+        } else startAds()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -227,11 +255,53 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (tab == 1) refreshLibraryList()
+        if (tab == 2) refreshLibraryList()
         refreshDownloadsBox()
+        checkClipboardForLink()
+    }
+
+    private var lastClipboardUrl: String? = null
+    /** Wykrywanie linku ze schowka — tylko po włączeniu i tylko przy otwartej aplikacji. */
+    private fun checkClipboardForLink() {
+        if (!::uiPrefs.isInitialized || !uiPrefs.clipboardDetect || tab != 0) return
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+        val url = Logic.extractUrl(text) ?: return
+        if (url == lastClipboardUrl || url == Logic.normalizeUrl(linkText)) return
+        lastClipboardUrl = url
+        AlertDialog.Builder(this)
+            .setTitle("Link w schowku")
+            .setMessage("Wykryto link (${Logic.detectPlatform(url).label}):\n$url\n\nPobrać go?")
+            .setPositiveButton("Pobierz") { _, _ ->
+                linkText = url
+                linkInput?.setText(url)
+                startDownload()
+            }
+            .setNeutralButton("Wklej tylko") { _, _ ->
+                linkText = url
+                linkInput?.setText(url)
+            }
+            .setNegativeButton("Ignoruj", null)
+            .show()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("paste_and_download", false) == true) {
+            tab = 0
+            window?.decorView?.postDelayed({
+                if (tab == 0) {
+                    val url = clipboardUrl()
+                    if (url != null) {
+                        linkText = url
+                        linkInput?.setText(url)
+                        startDownload()
+                    } else toast("W schowku nie ma linku do pobrania.")
+                }
+            }, 500)
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
             val url = Logic.extractUrl(shared)
@@ -252,6 +322,16 @@ class MainActivity : Activity() {
         }
         contentBox = FrameLayout(this)
         root.addView(contentBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // banner reklamowy: tylko Biblioteka/Ustawienia, widoczny dopiero po załadowaniu
+        // reklamy, z odstępem od dolnej nawigacji (bez przypadkowych kliknięć)
+        bannerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(pal.surface)
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            visibility = View.GONE
+        }
+        root.addView(bannerBox, lp(h = ViewGroup.LayoutParams.WRAP_CONTENT))
         navBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(pal.surface)
@@ -276,7 +356,7 @@ class MainActivity : Activity() {
     private fun buildNav() {
         navBox.removeAllViews()
         navItems.clear()
-        val items = listOf("⌂" to "Strona główna", "⬇" to "Pobrane", "☰" to "Więcej")
+        val items = listOf("⌂" to "Główna", "⬇" to "Pobieranie", "▦" to "Biblioteka", "⚒" to "Narzędzia", "⚙" to "Ustawienia")
         items.forEachIndexed { index, (icon, label) ->
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -309,6 +389,7 @@ class MainActivity : Activity() {
     private fun renderTab(index: Int) {
         tab = index
         refreshNav()
+        refreshBanner()
         engineStatusView = null; downloadsBox = null; platformLabel = null
         previewBox = null; qualityBox = null; linkInput = null
         libraryListBox = null; selectionBar = null
@@ -325,12 +406,75 @@ class MainActivity : Activity() {
         contentBox.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         when (index) {
             0 -> buildHome(column)
-            1 -> buildLibrary(column)
+            1 -> buildDownloading(column)
+            2 -> buildLibrary(column)
+            3 -> buildTools(column)
             else -> buildMore(column)
         }
         val fade = AlphaAnimation(0f, 1f).apply { duration = 220 }
         val slide = TranslateAnimation(0f, 0f, dp(14).toFloat(), 0f).apply { duration = 220 }
         column.startAnimation(android.view.animation.AnimationSet(true).apply { addAnimation(fade); addAnimation(slide) })
+    }
+
+
+    // ---------- reklamy (tylko banner Start.io; cała apka darmowa) ----------
+    private fun startAds() {
+        StartIoAds.initIfNeeded(this, prefs.adsConsent == 1) { refreshBanner() }
+        refreshBanner()
+    }
+
+    private fun refreshBanner() {
+        if (!::bannerBox.isInitialized) return
+        val show = (tab == 2 || tab == 4) && prefs.adsConsent >= 0 && StartIoAds.bannerLoaded
+        if (!show) {
+            bannerBox.visibility = View.GONE
+            if ((tab == 2 || tab == 4) && prefs.adsConsent >= 0) {
+                // banner jeszcze się ładuje — podepnij go, pokaże się po onReceiveAd
+                attachBanner()
+            }
+            return
+        }
+        attachBanner()
+        bannerBox.visibility = View.VISIBLE
+    }
+
+    private fun attachBanner() {
+        val banner = StartIoAds.bannerView(this) { refreshBanner() } ?: return
+        if (banner.parent !== bannerBox) {
+            (banner.parent as? ViewGroup)?.removeView(banner)
+            bannerBox.removeAllViews()
+            bannerBox.addView(text("Reklama", 10f, pal.muted).apply { gravity = Gravity.CENTER })
+            bannerBox.addView(banner, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2)
+            })
+        }
+    }
+
+    private fun showAdsConsentDialog(onChosen: () -> Unit) {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.card, 22, pal.stroke)
+            setPadding(dp(22), dp(20), dp(22), dp(20))
+        }
+        col.addView(text("Reklamy w VideoSaver", 20f, pal.text, bold = true))
+        col.addView(text(
+            "VideoSaver jest w całości darmowy — także edytor filmów. Jedyna reklama " +
+            "to mały banner Start.io w zakładkach Biblioteka i Ustawienia. Reklama może być " +
+            "spersonalizowana (dopasowana do Twoich zainteresowań, z użyciem " +
+            "identyfikatora reklamowego) albo niespersonalizowana. Wybór możesz " +
+            "zmienić w zakładce Ustawienia. Twoje pliki i biblioteka zawsze zostają na telefonie.",
+            14f, pal.muted), lp(top = 8))
+        lateinit var dialog: AlertDialog
+        col.addView(primaryButton("Zgadzam się na spersonalizowane") {
+            prefs.adsConsent = 1; dialog.dismiss(); onChosen()
+        }, lp(top = 16))
+        col.addView(ghostButton("Tylko niespersonalizowane") {
+            prefs.adsConsent = 0; dialog.dismiss(); onChosen()
+        }, lp(top = 10))
+        dialog = AlertDialog.Builder(this).setView(col).setCancelable(false).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
     }
 
     // ---------- ekran główny ----------
@@ -449,13 +593,14 @@ class MainActivity : Activity() {
             background = rounded(pal.surface, 14, pal.stroke)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        listOf("mp4" to "MP4 — film", "mp3" to "MP3 — dźwięk").forEach { (fmt, label) ->
+        listOf("video" to "Film", "audio" to "Dźwięk").forEach { (fmt, label) ->
             val btn = text(label, 14f, pal.muted, bold = true).apply {
                 gravity = Gravity.CENTER
                 isClickable = true; isFocusable = true
                 setOnClickListener {
-                    selectedFormat = fmt
+                    selectedFormat = if (fmt == "audio") prefs.audioFormat else prefs.videoContainer
                     refreshFormatButtons()
+                    refreshOptionsPanel()
                 }
             }
             formatButtons[fmt] = btn
@@ -476,8 +621,23 @@ class MainActivity : Activity() {
         if (prefs.wifiOnly) {
             optionsCard.addView(text("Pobieranie tylko przez Wi-Fi jest włączone.", 12f, pal.accent), lp(top = 3))
         }
+        val optionsToggle = text("", 13.5f, pal.accent, bold = true).apply {
+            isClickable = true; isFocusable = true
+            setPadding(dp(2), dp(10), dp(2), dp(2))
+            setOnClickListener {
+                optionsExpanded = !optionsExpanded
+                text = optionsToggleText()
+                refreshOptionsPanel()
+            }
+        }
+        optionsToggle.text = optionsToggleText()
+        optionsToggle.tag = "optionsToggle"
+        optionsCard.addView(optionsToggle)
+        optionsPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        optionsCard.addView(optionsPanel)
         column.addView(optionsCard, lp(top = 10))
         refreshQualityBox()
+        refreshOptionsPanel()
 
         // przyciski akcji
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -518,8 +678,11 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFormatButtons() {
+        val audio = DownloadLogic.isAudioFormat(selectedFormat)
         formatButtons.forEach { (fmt, btn) ->
-            val active = selectedFormat == fmt
+            val active = (fmt == "audio") == audio
+            btn.text = if (fmt == "audio") "Dźwięk (${selectedFormat.uppercase().takeIf { audio } ?: prefs.audioFormat.uppercase()})"
+                else "Film (${selectedFormat.uppercase().takeIf { !audio } ?: prefs.videoContainer.uppercase()})"
             btn.background = if (active) ripple(accentGradient(11)) else null
             btn.setTextColor(if (active) Color.WHITE else pal.muted)
         }
@@ -547,6 +710,112 @@ class MainActivity : Activity() {
         }
         scroll.addView(row)
         box.addView(scroll)
+    }
+
+
+    private fun optionsToggleText(): String =
+        if (optionsExpanded) "Więcej opcji  ▴" else "Więcej opcji (format, napisy, fragment)  ▾"
+
+    /** Zwijana sekcja opcji pobierania — ekran główny bez niej mieści się bez przewijania. */
+    private fun refreshOptionsPanel() {
+        val panel = optionsPanel ?: return
+        panel.removeAllViews()
+        if (!optionsExpanded) return
+        val audio = DownloadLogic.isAudioFormat(selectedFormat)
+
+        panel.addView(text(if (audio) "Format dźwięku" else "Kontener wideo", 13f, pal.text, bold = true), lp(top = 8))
+        val formatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val formats = if (audio) DownloadLogic.AUDIO_FORMATS else DownloadLogic.VIDEO_CONTAINERS
+        formats.forEach { fmt ->
+            formatRow.addView(chip(fmt.uppercase(), selectedFormat == fmt) {
+                selectedFormat = fmt
+                if (audio) prefs.audioFormat = fmt else prefs.videoContainer = fmt
+                refreshFormatButtons(); refreshOptionsPanel()
+            }, lpWrap(right = 7, top = 8))
+        }
+        panel.addView(formatRow)
+        if (audio && selectedFormat !in listOf("wav", "flac")) {
+            panel.addView(text("Jakość dźwięku", 13f, pal.text, bold = true), lp(top = 12))
+            val qRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            DownloadLogic.AUDIO_QUALITIES.forEach { (value, label) ->
+                qRow.addView(chip(label, prefs.audioQuality == value) {
+                    prefs.audioQuality = value; refreshOptionsPanel()
+                }, lpWrap(right = 7, top = 8))
+            }
+            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            hs.addView(qRow); panel.addView(hs)
+        }
+
+        if (!audio) {
+            panel.addView(switchRow("Napisy", prefs.subtitles) {
+                prefs.subtitles = it; refreshOptionsPanel()
+            })
+            if (prefs.subtitles) {
+                val langs = preview?.subtitleLangs?.takeIf { it.isNotEmpty() }
+                    ?: listOf("pl", "en", "de", "es", "fr", "uk")
+                panel.addView(text(
+                    if (preview?.subtitleLangs?.isNotEmpty() == true)
+                        "Język napisów (dostępne dla tego filmu):"
+                    else "Język napisów (sprawdź link, aby zobaczyć dostępne):",
+                    13f, pal.muted), lp(top = 4))
+                val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                langs.take(12).forEach { lang ->
+                    val selected = DownloadLogic.subtitleLangsArg(prefs.subtitleLangs)
+                        .split(",").contains(lang)
+                    langRow.addView(chip(lang.uppercase(), selected) {
+                        val current = DownloadLogic.subtitleLangsArg(prefs.subtitleLangs)
+                            .split(",").toMutableSet()
+                        if (selected) current.remove(lang) else current.add(lang)
+                        prefs.subtitleLangs = current.joinToString(",").ifEmpty { "pl" }
+                        refreshOptionsPanel()
+                    }, lpWrap(right = 7, top = 8))
+                }
+                val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                hs.addView(langRow); panel.addView(hs)
+                panel.addView(switchRow("Napisy automatyczne", prefs.autoSubtitles) { prefs.autoSubtitles = it })
+                panel.addView(switchRow("Osadź napisy w filmie", prefs.embedSubtitles && !prefs.separateSrt) {
+                    prefs.embedSubtitles = it; if (it) prefs.separateSrt = false; refreshOptionsPanel()
+                })
+                panel.addView(switchRow("Osobny plik .srt", prefs.separateSrt) {
+                    prefs.separateSrt = it; if (it) prefs.embedSubtitles = false; refreshOptionsPanel()
+                })
+            }
+        }
+
+        panel.addView(text("Fragment filmu (opcjonalnie)", 13f, pal.text, bold = true), lp(top = 12))
+        val sectionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        fun timeInput(hint: String, initial: String, onChange: (String) -> Unit) = EditText(this).apply {
+            this.hint = hint
+            setHintTextColor(pal.muted); setTextColor(pal.text); textSize = 14f
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            background = rounded(pal.surface, 12, pal.stroke)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setText(initial)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) { onChange(s?.toString() ?: "") }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
+        sectionRow.addView(text("Od", 13f, pal.muted), lpWrap(right = 8))
+        sectionRow.addView(timeInput("0:30", sectionStartText) { sectionStartText = it }, lpWeight(1f))
+        sectionRow.addView(text("do", 13f, pal.muted), lpWrap(left = 10, right = 8))
+        sectionRow.addView(timeInput("2:00", sectionEndText) { sectionEndText = it }, lpWeight(1f))
+        panel.addView(sectionRow, lp(top = 8))
+        panel.addView(text("Puste pola = cały film. Format czasu: minuty:sekundy, np. 1:30.",
+            12f, pal.muted), lp(top = 6))
+    }
+
+    private fun sectionRange(): Pair<Long, Long>? {
+        val start = if (sectionStartText.isBlank()) -1L
+            else DownloadLogic.parseTimeInput(sectionStartText) ?: return null
+        val end = if (sectionEndText.isBlank()) -1L
+            else DownloadLogic.parseTimeInput(sectionEndText) ?: return null
+        if (DownloadLogic.validateSection(start, end) != null) return null
+        return start to end
     }
 
     private fun refreshPreviewBox() {
@@ -605,6 +874,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun clipboardUrl(): String? {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val clip: ClipData? = cm?.primaryClip
+        val pasted = if (clip != null && clip.itemCount > 0)
+            clip.getItemAt(0).coerceToText(this)?.toString() else null
+        return Logic.extractUrl(pasted)
+    }
+
     private fun pasteFromClipboard() {
         val cm = getSystemService(ClipboardManager::class.java)
         val clip: ClipData? = cm?.primaryClip
@@ -650,11 +927,23 @@ class MainActivity : Activity() {
     }
 
     private fun startDownload() {
-        val url = Logic.normalizeUrl(linkText)
-        if (url == null) {
+        val urls = DownloadLogic.extractUrls(linkText)
+        if (urls.isEmpty()) {
             toast("Wklej prawidłowy link, np. z YouTube, TikToka albo bezpośredni link do pliku MP4.")
             return
         }
+        if (sectionRange() == null) {
+            toast("Sprawdź czasy fragmentu — format minuty:sekundy, koniec po początku.")
+            return
+        }
+        if (urls.size > 1) {
+            // wiele linków naraz: wszystkie do kolejki wg bieżących ustawień
+            urls.forEach { enqueueSingle(it, quiet = true) }
+            toast("Dodano ${urls.size} linków do kolejki pobierania.")
+            refreshDownloadsBox()
+            return
+        }
+        val url = urls[0]
         // Link z playlistą: najpierw sprawdź silnikiem i zapytaj, co pobrać.
         // Zwykły film pobiera się od razu, bez pytań (bez stałego przełącznika).
         if (PlaylistLogic.looksLikePlaylist(url)) {
@@ -711,8 +1000,8 @@ class MainActivity : Activity() {
         val countText = if (info.truncated) "ponad ${PlaylistLogic.MAX_ENTRIES}" else "${info.totalCount}"
         val message = buildString {
             append(info.title)
-            append("\n\nFormat: ").append(if (selectedFormat == "mp3") "MP3 — tylko dźwięk" else "MP4 — film")
-            if (selectedFormat == "mp4") {
+            append("\n\nFormat: ").append(selectedFormat.uppercase() + if (DownloadLogic.isAudioFormat(selectedFormat)) " — tylko dźwięk" else " — film")
+            if (!DownloadLogic.isAudioFormat(selectedFormat)) {
                 append(", jakość: ").append(if (selectedHeight <= 0) "najlepsza" else "${selectedHeight}p")
             }
             append(". Filmy pobiorą się po kolei do prywatnej biblioteki.")
@@ -837,16 +1126,20 @@ class MainActivity : Activity() {
 
     private fun enqueuePlaylist(url: String, info: PlaylistInfo, entries: List<PlaylistEntry>) {
         val batchId = UUID.randomUUID().toString()
-        val jobs = entries.map { entry ->
+        val (sectionStart, sectionEnd) = sectionRange() ?: (-1L to -1L)
+        val jobs = entries.mapIndexed { index, entry ->
             val entryPlatform = Logic.detectPlatform(entry.url)
             DownloadJob(
                 url = entry.url,
                 title = entry.title,
                 platform = if (entryPlatform == Platform.UNKNOWN) Logic.detectPlatform(url) else entryPlatform,
                 format = selectedFormat,
-                height = selectedHeight,
+                height = if (DownloadLogic.isAudioFormat(selectedFormat)) 0 else selectedHeight,
                 thumbnailUrl = entry.thumbnailUrl,
                 durationMs = entry.durationMs,
+                playlistIndex = index + 1,
+                sectionStart = sectionStart,
+                sectionEnd = sectionEnd,
                 batchId = batchId,
                 batchTitle = info.title,
                 batchUrl = url
@@ -857,24 +1150,45 @@ class MainActivity : Activity() {
         refreshDownloadsBox()
     }
 
-    private fun enqueueSingle(url: String) {
+    private fun enqueueSingle(url: String, quiet: Boolean = false, force: Boolean = false) {
         val platform = Logic.detectPlatform(url)
+        if (prefs.skipDuplicates && !force && platform != Platform.DIRECT) {
+            val duplicate = store.findDuplicate(url, selectedFormat)
+            if (duplicate != null) {
+                if (quiet) {
+                    toast("Pominięto duplikat: ${duplicate.title}")
+                    return
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Już pobrane")
+                    .setMessage("„${duplicate.title}” jest już w Twojej bibliotece w formacie ${selectedFormat.uppercase()}. Pobrać mimo to jeszcze raz?")
+                    .setPositiveButton("Pobierz mimo to") { _, _ -> enqueueSingle(url, force = true) }
+                    .setNegativeButton("Anuluj", null)
+                    .show()
+                return
+            }
+        }
         val p = if (previewForUrl == url) preview else null
         val directTitle = if (platform == Platform.DIRECT)
             url.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
                 .replace('_', ' ').replace('-', ' ').trim().ifEmpty { "Plik z linku" }
             else ""
+        val (sectionStart, sectionEnd) = sectionRange() ?: (-1L to -1L)
         val job = DownloadJob(
             url = url,
             title = p?.title ?: directTitle,
             platform = platform,
             format = selectedFormat,
-            height = selectedHeight,
+            height = if (DownloadLogic.isAudioFormat(selectedFormat)) 0 else selectedHeight,
             thumbnailUrl = p?.thumbnailUrl,
-            durationMs = p?.durationMs ?: 0L
+            durationMs = p?.durationMs ?: 0L,
+            uploader = p?.uploader,
+            sectionStart = sectionStart,
+            sectionEnd = sectionEnd,
+            force = force
         )
         DownloadManager.enqueue(this, job)
-        toast("Dodano do kolejki pobierania. Plik zapisze się w prywatnej bibliotece.")
+        if (!quiet) toast("Dodano do kolejki pobierania. Plik zapisze się w prywatnej bibliotece.")
         refreshDownloadsBox()
     }
 
@@ -976,7 +1290,126 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK || data == null) return
+        if (requestCode == REQ_BACKUP_EXPORT) {
+            val uri = data.data ?: return
+            io.execute {
+                val ok = runCatching {
+                    val json = Backup.export(prefs, store.history(1000))
+                    contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                        ?: throw IllegalStateException("brak strumienia")
+                }.isSuccess
+                runOnUiThread {
+                    toast(if (ok) "Zapisano kopię zapasową ustawień i historii."
+                          else "Nie udało się zapisać kopii zapasowej.")
+                }
+            }
+            return
+        }
+        if (requestCode == REQ_BACKUP_IMPORT) {
+            val uri = data.data ?: return
+            io.execute {
+                try {
+                    val json = contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        ?: throw IllegalArgumentException("Nie udało się odczytać pliku.")
+                    val (values, history) = Backup.parse(json)
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("Przywrócić kopię zapasową?")
+                            .setMessage("Ustawienia zostaną nadpisane, a historia zastąpiona wpisami z kopii (${history.size}). Pliki w bibliotece zostają bez zmian.")
+                            .setPositiveButton("Przywróć") { _, _ ->
+                                prefs.restore(values)
+                                io.execute {
+                                    store.replaceHistory(history)
+                                    runOnUiThread {
+                                        pal = UiPrefs.effectivePalette(this, prefs, uiPrefs)
+                                        selectedFormat = if (prefs.defaultFormat == "mp3") prefs.audioFormat else prefs.videoContainer
+                                        buildRoot()
+                                        renderTab(2)
+                                        toast("Przywrócono kopię zapasową.")
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Anuluj", null).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { toast(e.message ?: "Nie udało się wczytać kopii zapasowej.") }
+                }
+            }
+            return
+        }
+        if (requestCode == REQ_EXPORT_TREE) {
+            val uri = data.data ?: return
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            uiPrefs.exportTreeUri = uri.toString()
+            toast("Folder eksportu ustawiony. Eksportowane pliki będą trafiać do tego folderu.")
+            renderTab(4)
+            return
+        }
+        if (requestCode == REQ_LINKS_IMPORT) {
+            val uri = data.data ?: return
+            io.execute {
+                val text = runCatching {
+                    contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                }.getOrNull()
+                val urls = DownloadLogic.extractUrls(text)
+                runOnUiThread {
+                    if (urls.isEmpty()) toast("W pliku nie znaleziono linków.")
+                    else {
+                        urls.forEach { enqueueSingle(it, quiet = true) }
+                        toast("Dodano ${urls.size} linków z pliku do kolejki.")
+                        renderTab(1)
+                    }
+                }
+            }
+            return
+        }
+        if (requestCode == REQ_LINKS_EXPORT) {
+            val uri = data.data ?: return
+            io.execute {
+                val links = store.history(1000).map { it.url }
+                    .filter { it.startsWith("http") }.distinct()
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri)?.use {
+                        it.write(links.joinToString("\n").toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("brak strumienia")
+                }.isSuccess
+                runOnUiThread {
+                    toast(if (ok) "Wyeksportowano ${links.size} linków z historii."
+                          else "Nie udało się wyeksportować linków.")
+                }
+            }
+            return
+        }
+        if (requestCode == REQ_SUBTITLE_IMPORT) {
+            val uri = data.data ?: return
+            val item = store.mediaById(pendingSubtitleItemId) ?: return
+            io.execute {
+                val ok = runCatching {
+                    var name = "napisy.srt"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) name = c.getString(0) ?: name
+                    }
+                    val ext = name.substringAfterLast('.', "srt").lowercase()
+                    require(ext in listOf("srt", "vtt")) { "obsługiwane są pliki SRT i VTT" }
+                    val dest = File(store.mediaDir,
+                        File(item.path).nameWithoutExtension + ".pl." + ext)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("brak strumienia")
+                    dest.exists() && dest.length() > 0
+                }.getOrDefault(false)
+                runOnUiThread {
+                    toast(if (ok) "Napisy zaimportowane — odtwarzacz pokaże je przy filmie."
+                          else "Nie udało się zaimportować napisów (obsługiwane: SRT, VTT).")
+                }
+            }
+            return
+        }
+        if (requestCode != REQ_IMPORT) return
         val uris = mutableListOf<Uri>()
         if (data.clipData != null) {
             val clip = data.clipData!!
@@ -991,7 +1424,7 @@ class MainActivity : Activity() {
             uris.forEach { uri -> if (importOne(uri)) ok++ }
             runOnUiThread {
                 toast(if (ok > 0) "Zaimportowano: $ok. Pliki są w zakładce Pobrane." else "Nie udało się zaimportować pliku.")
-                if (ok > 0) renderTab(1)
+                if (ok > 0) renderTab(2)
             }
         }
     }
@@ -1025,9 +1458,564 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun buildHistoryCard(column: LinearLayout) {
+        val historyCard = card()
+        historyCard.addView(text("Historia pobierania", 17f, pal.text, bold = true))
+        val history = store.history(30)
+        if (history.isEmpty()) {
+            historyCard.addView(text("Brak wpisów. Historia pobrań i importów pojawi się tutaj.", 14f, pal.muted), lp(top = 6))
+        } else {
+            val dateFormat = SimpleDateFormat("d MMM, HH:mm", Locale("pl", "PL"))
+            history.forEach { entry ->
+                val icon = when (entry.status) { "OK" -> "✓"; "ANULOWANO" -> "○"; else -> "!" }
+                val color = when (entry.status) { "OK" -> pal.accent; "ANULOWANO" -> pal.muted; else -> 0xFFFF5252.toInt() }
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(text(icon, 15f, color, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(pal.surface, 999, pal.stroke)
+                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                })
+                val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                info.addView(text(entry.title.ifBlank { entry.url }, 14f, pal.text, bold = true).apply { maxLines = 2 })
+                info.addView(text("${entry.platform} • ${dateFormat.format(Date(entry.createdAt))}", 12f, pal.muted))
+                if (entry.message.isNotBlank()) info.addView(text(entry.message, 12f, pal.muted))
+                row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
+                if (entry.status == "BLAD" && entry.url.isNotBlank()) {
+                    row.addView(chip("Ponów", false) {
+                        DownloadManager.enqueue(this, DownloadJob(
+                            url = entry.url, title = entry.title,
+                            platform = Logic.detectPlatform(entry.url),
+                            format = entry.format, height = entry.height, force = true
+                        ))
+                        toast("Ponowiono pobieranie: ${entry.title}")
+                    }, lpWrap(left = 8))
+                }
+                historyCard.addView(row, lp(top = 12))
+            }
+            historyCard.addView(ghostButton("Wyczyść całą historię") {
+                io.execute { store.clearHistory(); runOnUiThread { toast("Historia wyczyszczona."); renderTab(1) } }
+            }, lp(top = 14))
+        }
+        column.addView(historyCard, lp(top = 14))
+    }
+
+
+    // ---------- zakładka Pobieranie (menedżer) ----------
+    private fun buildDownloading(column: LinearLayout) {
+        column.addView(text("Pobieranie", 26f, pal.text, bold = true))
+        column.addView(text("Bieżące pobrania, kolejka, harmonogram i historia.", 13f, pal.muted), lp(top = 4))
+
+        managerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(managerBox, lp(top = 10))
+        refreshManagerBox()
+
+        // ustawienia menedżera
+        val mgr = card()
+        mgr.addView(text("Menedżer pobierania", 17f, pal.text, bold = true))
+        mgr.addView(settingRow("Równoczesne pobrania",
+            "${SchedulePrefs.maxParallel(this)} naraz") {
+            chooseFromList("Równoczesne pobrania",
+                listOf("1 naraz (najstabilniej)", "2 naraz", "3 naraz"),
+                SchedulePrefs.maxParallel(this) - 1) { i ->
+                SchedulePrefs.setMaxParallel(this, i + 1)
+                Schedule.onSettingsChanged(this)
+                toast("Równoczesne pobrania: ${i + 1}.")
+                renderTab(1)
+            }
+        }, lp(top = 8))
+        mgr.addView(settingRow("Automatyczne ponawianie błędów",
+            when (SchedulePrefs.autoRetry(this)) {
+                0 -> "Wyłączone"; 1 -> "1 próba"; else -> "${SchedulePrefs.autoRetry(this)} próby"
+            }) {
+            chooseFromList("Automatyczne ponawianie po błędzie sieciowym",
+                listOf("Wyłączone", "1 próba", "2 próby", "3 próby"),
+                SchedulePrefs.autoRetry(this)) { i ->
+                SchedulePrefs.setAutoRetry(this, i)
+                toast(if (i == 0) "Automatyczne ponawianie wyłączone."
+                      else "Po błędzie sieciowym pobieranie ponowi się do $i razy.")
+                renderTab(1)
+            }
+        })
+        column.addView(mgr, lp(top = 14))
+
+        // harmonogram
+        val sched = card()
+        sched.addView(text("Harmonogram pobierania", 17f, pal.text, bold = true))
+        sched.addView(text(
+            "Pobrania dodane przy włączonym harmonogramie poczekają do wybranej godziny " +
+            "(np. nocą, gdy internet jest wolniejszy albo tańszy). Godzina jest orientacyjna — " +
+            "Android może opóźnić start o kilka–kilkanaście minut, żeby oszczędzać baterię.",
+            13f, pal.muted), lp(top = 4))
+        sched.addView(switchRow("Harmonogram włączony", SchedulePrefs.scheduleEnabled(this)) {
+            SchedulePrefs.setScheduleEnabled(this, it)
+            Schedule.onSettingsChanged(this)
+            toast(if (it) "Harmonogram włączony — nowe pobrania poczekają do godziny startu."
+                  else "Harmonogram wyłączony.")
+            renderTab(1)
+        })
+        if (SchedulePrefs.scheduleEnabled(this)) {
+            val hour = SchedulePrefs.scheduleHour(this)
+            val minute = SchedulePrefs.scheduleMinute(this)
+            sched.addView(settingRow("Godzina rozpoczęcia",
+                String.format(Locale("pl", "PL"), "%d:%02d", hour, minute)) {
+                android.app.TimePickerDialog(this, { _, h, m ->
+                    SchedulePrefs.setScheduleTime(this, h, m)
+                    Schedule.onSettingsChanged(this)
+                    toast(String.format(Locale("pl", "PL"),
+                        "Pobrania będą startować o %d:%02d.", h, m))
+                    renderTab(1)
+                }, hour, minute, true).show()
+            })
+            sched.addView(switchRow("Tylko przez Wi-Fi", prefs.wifiOnly) {
+                prefs.wifiOnly = it
+                Schedule.onSettingsChanged(this)
+                renderTab(1)
+            })
+            sched.addView(switchRow("Tylko na ładowarce", SchedulePrefs.scheduleOnlyCharging(this)) {
+                SchedulePrefs.setScheduleOnlyCharging(this, it)
+                Schedule.onSettingsChanged(this)
+                renderTab(1)
+            })
+            val from = SchedulePrefs.allowedFromHour(this)
+            val to = SchedulePrefs.allowedToHour(this)
+            sched.addView(settingRow("Dozwolone godziny",
+                if (from < 0) "Bez ograniczeń" else "$from:00 – $to:00") {
+                val options = listOf("Bez ograniczeń", "22:00 – 6:00 (noc)", "0:00 – 7:00",
+                    "8:00 – 22:00 (dzień)", "Własne…")
+                chooseFromList("Dozwolone godziny pobierania", options, 0) { i ->
+                    when (i) {
+                        0 -> { SchedulePrefs.setAllowedHours(this, -1, -1); renderTab(1) }
+                        1 -> { SchedulePrefs.setAllowedHours(this, 22, 6); renderTab(1) }
+                        2 -> { SchedulePrefs.setAllowedHours(this, 0, 7); renderTab(1) }
+                        3 -> { SchedulePrefs.setAllowedHours(this, 8, 22); renderTab(1) }
+                        else -> android.app.TimePickerDialog(this, { _, h1, _ ->
+                            android.app.TimePickerDialog(this, { _, h2, _ ->
+                                SchedulePrefs.setAllowedHours(this, h1, h2)
+                                Schedule.onSettingsChanged(this)
+                                toast("Dozwolone godziny: $h1:00 – $h2:00.")
+                                renderTab(1)
+                            }, to.coerceAtLeast(0), 0, true).show()
+                        }, from.coerceAtLeast(0), 0, true).show()
+                    }
+                    Schedule.onSettingsChanged(this)
+                }
+            })
+            sched.addView(ghostButton("Anuluj zaplanowane pobrania") {
+                val summaries = Schedule.cancelScheduled(this)
+                summaries.forEach { reportBatchSummaryFromUi(it) }
+                toast("Zaplanowane pobrania anulowane, harmonogram wyłączony.")
+                renderTab(1)
+            }, lp(top = 12))
+        }
+        column.addView(sched, lp(top = 14))
+
+        // statystyki
+        val stats = store.stats()
+        val statCard = card()
+        statCard.addView(text("Statystyki", 17f, pal.text, bold = true))
+        statCard.addView(text(
+            "Biblioteka: ${stats.totalFiles} plików (${stats.videoCount} filmów, ${stats.audioCount} audio), " +
+            "${Logic.formatSize(stats.totalBytes)} zajętego miejsca.\n" +
+            "Łącznie pobrano przez aplikację: ${Logic.formatSize(SchedulePrefs.totalDownloadedBytes(this))} " +
+            "(${SchedulePrefs.totalDownloadedCount(this)} plików).\n" +
+            "Wolne miejsce na telefonie: ${Logic.formatSize(stats.freeBytes)}.",
+            13.5f, pal.muted), lp(top = 6))
+        column.addView(statCard, lp(top = 14))
+
+        buildHistoryCard(column)
+    }
+
+    private fun refreshManagerBox() {
+        val box = managerBox ?: return
+        box.removeAllViews()
+        val currents = DownloadManager.currents()
+        val queued = DownloadManager.queuedJobs()
+        if (currents.isEmpty() && queued.isEmpty()) {
+            val c = card()
+            c.addView(text("Nic się teraz nie pobiera", 16f, pal.text, bold = true))
+            c.addView(text("Wklej link na stronie głównej albo udostępnij go do VideoSaver. " +
+                "Kolejka przetrwa zamknięcie aplikacji.", 13f, pal.muted), lp(top = 4))
+            c.addView(primaryButton("Przejdź do pobierania") { renderTab(0) }, lp(top = 12))
+            box.addView(c, lp(top = 6))
+            return
+        }
+        // akcje zbiorcze
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(chip("⏸ Pauza wszystkich", false) {
+            DownloadManager.pauseAll(); refreshManagerBox(); refreshDownloadsBox()
+        }, lpWrap(right = 7))
+        actions.addView(chip("▶ Wznów wszystkie", false) {
+            DownloadManager.resumeAll(this); refreshManagerBox(); refreshDownloadsBox()
+        }, lpWrap(right = 7))
+        actions.addView(chip("✕ Anuluj wszystko", false) {
+            val summaries = DownloadManager.cancelAll()
+            summaries.forEach { reportBatchSummaryFromUi(it) }
+            toast("Anulowano wszystkie pobrania.")
+            refreshManagerBox(); refreshDownloadsBox()
+        }, lpWrap(right = 7))
+        val actionsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        actionsScroll.addView(actions)
+        box.addView(actionsScroll, lp(top = 6))
+
+        currents.forEach { state ->
+            val c = card(paddingDp = 12)
+            c.addView(text(state.job.title.ifBlank { state.job.url }, 14.5f, pal.text, bold = true)
+                .apply { maxLines = 2 })
+            val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progressTintList = android.content.res.ColorStateList.valueOf(pal.accent)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(pal.stroke)
+                if (state.progress < 0) isIndeterminate = true else progress = state.progress.toInt()
+            }
+            c.addView(progress, lp(top = 8))
+            val parts = mutableListOf(state.statusText)
+            if (state.progress >= 0) parts.add(
+                String.format(Locale("pl", "PL"), "%.1f%%", state.progress))
+            Logic.formatSpeed(state.speedBytesPerSec).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            Logic.formatEta(state.etaSeconds).takeIf { it.isNotEmpty() }?.let { parts.add("pozostało $it") }
+            c.addView(text(parts.joinToString(" • "), 12.5f, pal.muted), lp(top = 6))
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(chip("⏸ Pauza", false) {
+                DownloadManager.pauseJob(state.job.id)
+                toast("Wstrzymano. Plik częściowy zostaje — wznowienie dokończy pobieranie.")
+                refreshManagerBox(); refreshDownloadsBox()
+            }, lpWrap(right = 7))
+            row.addView(chip("✕ Anuluj", false) {
+                DownloadManager.requestCancel(state.job.id)
+                refreshManagerBox(); refreshDownloadsBox()
+            }, lpWrap(right = 7))
+            c.addView(row, lp(top = 8))
+            box.addView(c, lp(top = 10))
+        }
+
+        if (queued.isNotEmpty()) {
+            box.addView(text("Kolejka (${queued.size})", 15f, pal.text, bold = true), lp(top = 14))
+            queued.forEachIndexed { index, job ->
+                val c = card(paddingDp = 12)
+                val title = (if (job.priority) "⭐ " else "") +
+                    (if (job.paused) "⏸ " else "") +
+                    job.title.ifBlank { job.url }
+                c.addView(text(title, 13.5f, pal.text, bold = true).apply { maxLines = 2 })
+                val meta = mutableListOf<String>()
+                meta.add(job.platform.label)
+                meta.add(job.format.uppercase())
+                if (job.paused) meta.add("wstrzymane")
+                if (job.attempts > 0) meta.add("próba ${job.attempts + 1}")
+                if (SchedulePrefs.scheduleEnabled(this) && !job.scheduleBypass) meta.add("zaplanowane")
+                c.addView(text(meta.joinToString(" • "), 12f, pal.muted), lp(top = 3))
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                if (job.paused) {
+                    row.addView(chip("▶ Wznów", false) {
+                        DownloadManager.resumeJob(this, job.id)
+                        refreshManagerBox(); refreshDownloadsBox()
+                    }, lpWrap(right = 7))
+                } else {
+                    row.addView(chip("▶ Pobierz teraz", false) {
+                        DownloadManager.resumeJob(this, job.id)
+                        refreshManagerBox(); refreshDownloadsBox()
+                    }, lpWrap(right = 7))
+                }
+                if (index > 0) row.addView(chip("↑", false) {
+                    DownloadManager.moveInQueue(job.id, -1); refreshManagerBox()
+                }, lpWrap(right = 7))
+                if (index < queued.lastIndex) row.addView(chip("↓", false) {
+                    DownloadManager.moveInQueue(job.id, 1); refreshManagerBox()
+                }, lpWrap(right = 7))
+                if (!job.priority) row.addView(chip("⭐ Priorytet", false) {
+                    DownloadManager.setPriority(job.id, true); refreshManagerBox()
+                }, lpWrap(right = 7))
+                row.addView(chip("✕ Usuń", false) {
+                    DownloadManager.requestCancel(job.id)?.let { reportBatchSummaryFromUi(it) }
+                    refreshManagerBox(); refreshDownloadsBox()
+                }, lpWrap(right = 7))
+                val rowScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                rowScroll.addView(row)
+                c.addView(rowScroll, lp(top = 8))
+                box.addView(c, lp(top = 8))
+            }
+        }
+    }
+
+    // ---------- narzędzia ----------
+    private fun buildTools(column: LinearLayout) {
+        column.addView(text("Narzędzia", 26f, pal.text, bold = true))
+        column.addView(text("Wszystkie narzędzia są darmowe i działają na telefonie.", 13f, pal.muted), lp(top = 4))
+
+        fun toolCard(title: String, desc: String, button: String, action: () -> Unit) {
+            val c = card()
+            c.addView(text(title, 17f, pal.text, bold = true))
+            c.addView(text(desc, 13f, pal.muted), lp(top = 4))
+            c.addView(ghostButton(button) { action() }, lp(top = 12))
+            column.addView(c, lp(top = 14))
+        }
+        toolCard("Edytor filmów",
+            "Przycinanie z podglądem fragmentu, prędkość, kompresja, obrót i kadrowanie, głośność. Zapisuje kopię, oryginał zostaje.",
+            "Wybierz plik do edycji") { pickLibraryItem("Edytor — wybierz plik") { item ->
+                startActivity(Intent(this, EditorActivity::class.java).putExtra("item_id", item.id))
+            } }
+        toolCard("Konwerter",
+            "Zamiana formatu: MP4, MKV, MP3, M4A, OPUS, FLAC, WAV — z parametrami jakości w edytorze.",
+            "Wybierz plik do konwersji") { pickLibraryItem("Konwerter — wybierz plik") { item ->
+                val formats = listOf("mp4", "mkv", "mp3", "m4a", "opus", "flac", "wav")
+                    .filter { it != item.format.lowercase() }
+                chooseFromList("Format docelowy", formats.map { it.uppercase() }, 0) { i ->
+                    startActivity(Intent(this, EditorActivity::class.java)
+                        .putExtra("item_id", item.id)
+                        .putExtra("preset_format", formats[i]))
+                }
+            } }
+        toolCard("Miniatura z klatki",
+            "Wybierz klatkę filmu i zapisz ją jako obraz w galerii (album VideoSaver).",
+            "Wybierz film") { pickLibraryItem("Miniatura — wybierz film", videoOnly = true) { item ->
+                showThumbnailTool(item)
+            } }
+        toolCard("Napisy",
+            "Pobierz napisy dla filmu z biblioteki (wg ustawień języków), zaimportuj plik SRT/VTT albo wyeksportuj istniejące napisy.",
+            "Wybierz film") { pickLibraryItem("Napisy — wybierz film", videoOnly = true) { item ->
+                showSubtitlesTool(item)
+            } }
+
+        // udostępnianie przez Wi-Fi
+        val wifi = card()
+        wifi.addView(text("Udostępnianie przez Wi-Fi", 17f, pal.text, bold = true))
+        wifi.addView(text(
+            "Lokalny serwer w Twojej sieci domowej: inne urządzenie w tej samej sieci Wi-Fi " +
+            "może pobrać pliki z biblioteki przez link z kodem. Działa tylko po włączeniu, " +
+            "nic nie wychodzi do internetu.",
+            13f, pal.muted), lp(top = 4))
+        val wifiStatus = text(
+            if (WifiShare.isRunning) "Włączone: ${WifiShare.shareUrl() ?: ""}" else "Wyłączone.",
+            13f, pal.accent)
+        wifi.addView(wifiStatus, lp(top = 8))
+        wifi.addView(ghostButton(if (WifiShare.isRunning) "Wyłącz udostępnianie" else "Włącz udostępnianie") {
+            if (WifiShare.isRunning) {
+                WifiShare.stop()
+                toast("Udostępnianie przez Wi-Fi wyłączone.")
+                renderTab(3)
+            } else {
+                io.execute {
+                    val url = runCatching { WifiShare.start(this) }.getOrNull()
+                    runOnUiThread {
+                        if (url != null) {
+                            toast("Udostępnianie włączone: $url")
+                        } else toast("Nie udało się włączyć — sprawdź połączenie Wi-Fi.")
+                        renderTab(3)
+                    }
+                }
+            }
+        }, lp(top = 12))
+        if (WifiShare.isRunning) {
+            wifi.addView(ghostButton("Kopiuj link udostępniania") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("VideoSaver Wi-Fi", WifiShare.shareUrl() ?: ""))
+                toast("Skopiowano link. Otwórz go na innym urządzeniu w tej samej sieci Wi-Fi.")
+            }, lp(top = 10))
+        }
+        column.addView(wifi, lp(top = 14))
+
+        // listy linków
+        val links = card()
+        links.addView(text("Listy linków", 17f, pal.text, bold = true))
+        links.addView(text("Importuj plik tekstowy z linkami (jeden w linii) do kolejki albo wyeksportuj linki z historii.",
+            13f, pal.muted), lp(top = 4))
+        links.addView(ghostButton("Importuj listę linków") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "text/*"
+            }
+            runCatching { startActivityForResult(intent, REQ_LINKS_IMPORT) }
+                .onFailure { toast("Nie udało się otworzyć wyboru pliku.") }
+        }, lp(top = 12))
+        links.addView(ghostButton("Eksportuj linki z historii") {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE, "videosaver-linki.txt")
+            }
+            runCatching { startActivityForResult(intent, REQ_LINKS_EXPORT) }
+                .onFailure { toast("Nie udało się otworzyć wyboru pliku.") }
+        }, lp(top = 10))
+        column.addView(links, lp(top = 14))
+    }
+
+    private fun pickLibraryItem(title: String, videoOnly: Boolean = false, onPick: (MediaItem) -> Unit) {
+        val items = store.allMedia().filter { !videoOnly || !it.isAudio }
+        if (items.isEmpty()) {
+            toast("Biblioteka jest pusta — pobierz najpierw film.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(items.map { it.title }.toTypedArray()) { _, which -> onPick(items[which]) }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showThumbnailTool(item: MediaItem) {
+        val duration = item.durationMs.coerceAtLeast(1000)
+        var atMs = duration / 2
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(Color.BLACK, 14, pal.stroke)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190))
+        }
+        val label = text("", 13f, pal.muted)
+        fun loadFrame() {
+            label.text = "Klatka: ${Logic.formatDuration(atMs.coerceAtLeast(1))} z ${Logic.formatDuration(duration)}"
+            io.execute {
+                val bmp = try {
+                    val r = android.media.MediaMetadataRetriever()
+                    r.setDataSource(item.path)
+                    val b = r.getFrameAtTime(atMs * 1000,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    runCatching { r.release() }
+                    b
+                } catch (e: Exception) { null }
+                if (bmp != null) runOnUiThread { image.setImageBitmap(bmp) }
+            }
+        }
+        val seek = SeekBar(this).apply {
+            max = duration.toInt(); progress = atMs.toInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) { atMs = p.toLong(); label.text = "Klatka: ${Logic.formatDuration(atMs.coerceAtLeast(1))}" }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { loadFrame() }
+            })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+            addView(image)
+            addView(seek, lp(top = 10))
+            addView(label, lp(top = 4))
+        }
+        loadFrame()
+        AlertDialog.Builder(this)
+            .setTitle("Miniatura: ${item.title}")
+            .setView(box)
+            .setPositiveButton("Zapisz obraz w galerii") { _, _ ->
+                io.execute {
+                    val ok = saveFrameToGallery(item, atMs)
+                    runOnUiThread {
+                        toast(if (ok) "Zapisano miniaturę w galerii (album VideoSaver)."
+                              else "Nie udało się zapisać miniatury.")
+                    }
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun saveFrameToGallery(item: MediaItem, atMs: Long): Boolean {
+        return try {
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(item.path)
+            val bmp = r.getFrameAtTime(atMs * 1000,
+                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            runCatching { r.release() }
+            if (bmp == null) return false
+            val name = Logic.sanitizeFileName(item.title) + " miniatura.jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/VideoSaver")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            contentResolver.openOutputStream(uri)?.use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            } ?: return false
+            if (Build.VERSION.SDK_INT >= 29) {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                contentResolver.update(uri, done, null, null)
+            }
+            true
+        } catch (e: Exception) { false }
+    }
+
+    private fun subtitleFiles(item: MediaItem): List<File> {
+        val dir = File(item.path).parentFile ?: return emptyList()
+        val base = File(item.path).nameWithoutExtension
+        return dir.listFiles()?.filter {
+            it.name.startsWith(base) && it.extension.lowercase() in listOf("srt", "vtt")
+        }?.sortedBy { it.name } ?: emptyList()
+    }
+
+    private fun showSubtitlesTool(item: MediaItem) {
+        val existing = subtitleFiles(item)
+        val options = mutableListOf<String>()
+        if (!item.sourceUrl.isNullOrBlank()) options.add("Pobierz napisy z platformy")
+        options.add("Importuj plik SRT/VTT")
+        if (existing.isNotEmpty()) options.add("Udostępnij/eksportuj napisy (${existing.size})")
+        AlertDialog.Builder(this)
+            .setTitle("Napisy: ${item.title}")
+            .setMessage(if (existing.isEmpty()) "Brak pliku napisów przy tym filmie."
+                        else "Pliki napisów: " + existing.joinToString(", ") { it.name })
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Pobierz napisy z platformy" -> downloadSubtitles(item)
+                    "Importuj plik SRT/VTT" -> {
+                        pendingSubtitleItemId = item.id
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                        }
+                        runCatching { startActivityForResult(intent, REQ_SUBTITLE_IMPORT) }
+                            .onFailure { toast("Nie udało się otworzyć wyboru pliku.") }
+                    }
+                    else -> {
+                        val file = existing.first()
+                        val uri = Uri.parse("content://$packageName.fileprovider/media/${Uri.encode(file.name)}")
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { startActivity(Intent.createChooser(intent, "Udostępnij napisy")) }
+                            .onFailure { toast("Nie udało się udostępnić napisów.") }
+                    }
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun downloadSubtitles(item: MediaItem) {
+        val url = item.sourceUrl ?: return
+        toast("Pobieranie napisów (${prefs.subtitleLangs})…")
+        io.execute {
+            val ok = try {
+                if (!Engine.ensureReady(this)) throw IllegalStateException("Silnik nie jest gotowy.")
+                val base = File(item.path).nameWithoutExtension
+                val template = File(store.mediaDir, "$base.%(ext)s").absolutePath
+                val request = com.yausername.youtubedl_android.YoutubeDLRequest(url)
+                request.addOption("--skip-download")
+                request.addOption("--write-subs")
+                if (prefs.autoSubtitles) request.addOption("--write-auto-subs")
+                request.addOption("--sub-langs", DownloadLogic.subtitleLangsArg(prefs.subtitleLangs))
+                request.addOption("--sub-format", "srt/best")
+                request.addOption("--convert-subs", "srt")
+                request.addOption("--no-playlist")
+                request.addOption("-o", template)
+                com.yausername.youtubedl_android.YoutubeDL.getInstance()
+                    .execute(request, "subs-dl-" + System.nanoTime())
+                subtitleFiles(item).isNotEmpty()
+            } catch (e: Exception) { false }
+            runOnUiThread {
+                toast(if (ok) "Napisy zapisane przy filmie — odtwarzacz pokaże je automatycznie."
+                      else "Nie udało się pobrać napisów (platforma może ich nie mieć w wybranych językach).")
+            }
+        }
+    }
+
     // ---------- biblioteka ----------
     private fun buildLibrary(column: LinearLayout) {
-        column.addView(text("Pobrane", 26f, pal.text, bold = true))
+        column.addView(text("Biblioteka", 26f, pal.text, bold = true))
         val items = store.allMedia()
         val total = items.sumOf { it.sizeBytes }
         column.addView(
@@ -1058,17 +2046,65 @@ class MainActivity : Activity() {
             LibraryFilter.ALL to "Wszystkie", LibraryFilter.VIDEO to "Filmy",
             LibraryFilter.AUDIO to "Muzyka", LibraryFilter.RECENT to "Ostatnio pobrane"
         ).forEach { (f, label) ->
-            filterRow.addView(chip(label, filter == f) { filter = f; renderTab(1) }, lpWrap(right = 7))
+            filterRow.addView(chip(label, filter == f) { filter = f; renderTab(2) }, lpWrap(right = 7))
         }
         val sortLabel = when (sort) {
             LibrarySort.NEWEST -> "Sortuj: najnowsze"
             LibrarySort.OLDEST -> "Sortuj: najstarsze"
             LibrarySort.LARGEST -> "Sortuj: największe"
             LibrarySort.ALPHABETICAL -> "Sortuj: alfabetycznie"
+            LibrarySort.LONGEST -> "Sortuj: najdłuższe"
+            LibrarySort.SMALLEST -> "Sortuj: najmniejsze"
         }
         filterRow.addView(chip(sortLabel, false) { chooseSort() }, lpWrap(right = 7))
         filterScroll.addView(filterRow)
         column.addView(filterScroll, lp(top = 12))
+
+        // foldery i kolekcje
+        val folderScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val folderRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        folderRow.addView(chip("Wszystkie", selectedFolderId == -2L) {
+            selectedFolderId = -2L; renderTab(2)
+        }, lpWrap(right = 7))
+        folderRow.addView(chip("Bez folderu", selectedFolderId == null) {
+            selectedFolderId = null; renderTab(2)
+        }, lpWrap(right = 7))
+        val folders = store.allFolders()
+        folders.filter { !it.hidden || hiddenUnlocked }.forEach { folder ->
+            folderRow.addView(chip(
+                (if (folder.hidden) "🔒 " else "📁 ") + folder.name + " (${folder.itemCount})",
+                selectedFolderId == folder.id) {
+                selectedFolderId = folder.id; renderTab(2)
+            }.apply {
+                setOnLongClickListener { showFolderMenu(folder); true }
+            }, lpWrap(right = 7))
+        }
+        if (folders.any { it.hidden } && !hiddenUnlocked) {
+            folderRow.addView(chip("🔒 Ukryte foldery", false) { unlockHiddenFolders() }, lpWrap(right = 7))
+        }
+        folderRow.addView(chip("+ Folder", false) { createFolderDialog() }, lpWrap(right = 7))
+        folderRow.addView(chip(if (uiPrefs.libraryGrid) "☰ Lista" else "▦ Siatka", false) {
+            uiPrefs.libraryGrid = !uiPrefs.libraryGrid; renderTab(2)
+        }, lpWrap(right = 7))
+        folderRow.addView(chip("Identyczne pliki", false) { showDuplicateGroups() }, lpWrap(right = 7))
+        folderScroll.addView(folderRow)
+        column.addView(folderScroll, lp(top = 10))
+
+        val tags = store.allTags()
+        if (tags.isNotEmpty()) {
+            val tagScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val tagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            tagRow.addView(chip("Wszystkie tagi", selectedTag == null) {
+                selectedTag = null; renderTab(2)
+            }, lpWrap(right = 7))
+            tags.forEach { tag ->
+                tagRow.addView(chip("#$tag", selectedTag == tag) {
+                    selectedTag = tag; renderTab(2)
+                }, lpWrap(right = 7))
+            }
+            tagScroll.addView(tagRow)
+            column.addView(tagScroll, lp(top = 8))
+        }
 
         selectionBar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(selectionBar)
@@ -1079,11 +2115,11 @@ class MainActivity : Activity() {
     }
 
     private fun chooseSort() {
-        val labels = arrayOf("Najnowsze", "Najstarsze", "Największe pliki", "Alfabetycznie")
-        val values = arrayOf(LibrarySort.NEWEST, LibrarySort.OLDEST, LibrarySort.LARGEST, LibrarySort.ALPHABETICAL)
+        val labels = arrayOf("Najnowsze", "Najstarsze", "Największe pliki", "Najmniejsze pliki", "Najdłuższe", "Alfabetycznie (nazwa)")
+        val values = arrayOf(LibrarySort.NEWEST, LibrarySort.OLDEST, LibrarySort.LARGEST, LibrarySort.SMALLEST, LibrarySort.LONGEST, LibrarySort.ALPHABETICAL)
         AlertDialog.Builder(this)
             .setTitle("Sortowanie")
-            .setItems(labels) { _, which -> sort = values[which]; renderTab(1) }
+            .setItems(labels) { _, which -> sort = values[which]; renderTab(2) }
             .show()
     }
 
@@ -1108,10 +2144,16 @@ class MainActivity : Activity() {
         val box = libraryListBox ?: return
         refreshSelectionBar()
         box.removeAllViews()
-        val all = store.allMedia()
+        val all = if (hiddenUnlocked) store.allMedia() else store.visibleMedia()
         selectedIds.retainAll(all.map { it.id }.toSet())
+        var scoped = when (selectedFolderId) {
+            -2L -> all
+            null -> all.filter { it.folderId == null }
+            else -> all.filter { it.folderId == selectedFolderId }
+        }
+        selectedTag?.let { tag -> scoped = LibraryLogic.filterByTag(scoped, tag) }
         val items = Logic.sortItems(
-            Logic.filterItems(all, filter, searchQuery, System.currentTimeMillis()), sort
+            Logic.filterItems(scoped, filter, searchQuery, System.currentTimeMillis()), sort
         )
         if (items.isEmpty()) {
             val c = card()
@@ -1129,6 +2171,54 @@ class MainActivity : Activity() {
                 c.addView(ghostButton("Importuj plik z telefonu") { importFromDevice() }, lp(top = 10))
             }
             box.addView(c, lp(top = 10))
+            return
+        }
+
+        if (uiPrefs.libraryGrid) {
+            items.chunked(2).forEach { pair ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                pair.forEach { item ->
+                    val selected = item.id in selectedIds
+                    val c = card(paddingDp = 10).apply {
+                        if (selected) background = rounded(pal.surface, 18, pal.accent)
+                        isClickable = true; isFocusable = true
+                        setOnClickListener {
+                            if (selectedIds.isNotEmpty()) {
+                                if (selected) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                                refreshLibraryList()
+                            } else playItem(item)
+                        }
+                        setOnLongClickListener {
+                            if (selected) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                            refreshLibraryList(); true
+                        }
+                    }
+                    val thumb = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        background = rounded(pal.surface, 12)
+                        clipToOutline = true
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dp(92))
+                    }
+                    c.addView(thumb)
+                    loadThumb(item, thumb)
+                    c.addView(text((if (selected) "✓ " else "") + item.title, 13.5f, pal.text, bold = true)
+                        .apply { maxLines = 2 }, lp(top = 8))
+                    c.addView(text(
+                        listOfNotNull(
+                            if (item.durationMs > 0) Logic.formatDuration(item.durationMs) else null,
+                            Logic.formatSize(item.sizeBytes), item.format.uppercase()
+                        ).joinToString(" • "), 11.5f, pal.muted), lp(top = 3))
+                    c.addView(chip("⋮ Menu", false) { showItemMenu(item) }, lp(top = 8))
+                    row.addView(c, LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (pair.indexOf(item) == 0) rightMargin = dp(6) else leftMargin = dp(6)
+                    })
+                }
+                if (pair.size == 1) row.addView(View(this),
+                    LinearLayout.LayoutParams(0, 1, 1f))
+                box.addView(row, lp(top = 10))
+            }
             return
         }
         val dateFormat = SimpleDateFormat("d MMM yyyy, HH:mm", Locale("pl", "PL"))
@@ -1210,25 +2300,217 @@ class MainActivity : Activity() {
     }
 
     private fun playItem(item: MediaItem) {
-        val intent = Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_MEDIA_ID, item.id)
+        val queue = (if (hiddenUnlocked) store.allMedia() else store.visibleMedia())
+            .filter { it.isAudio == item.isAudio }
+        val intent = Intent(this, PlayerActivity::class.java)
+            .putExtra(PlayerActivity.EXTRA_MEDIA_ID, item.id)
+            .putExtra("item_id", item.id)
+            .putExtra("queue_ids", queue.map { it.id }.toLongArray())
+            .putExtra("queue_index", queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0))
         startActivity(intent)
     }
 
     private fun showItemMenu(item: MediaItem) {
-        val labels = arrayOf("Odtwórz", "Zapisz w galerii", "Udostępnij", "Zmień nazwę", "Szczegóły", "Usuń")
+        val labels = arrayOf("Odtwórz", "Edytuj", "Zapisz w galerii", "Udostępnij", "Przenieś do folderu", "Tagi", "Zmień nazwę", "Szczegóły", "Usuń")
         AlertDialog.Builder(this)
             .setTitle(item.title)
             .setItems(labels) { _, which ->
                 when (which) {
                     0 -> playItem(item)
-                    1 -> exportItems(listOf(item))
-                    2 -> shareItem(item)
-                    3 -> renameItem(item)
-                    4 -> showDetails(item)
-                    5 -> confirmDelete(listOf(item))
+                    1 -> startActivity(Intent(this, EditorActivity::class.java)
+                        .putExtra("item_id", item.id))
+                    2 -> exportItems(listOf(item))
+                    3 -> shareItem(item)
+                    4 -> moveItemToFolder(item)
+                    5 -> editItemTags(item)
+                    6 -> renameItem(item)
+                    7 -> showDetails(item)
+                    8 -> confirmDelete(listOf(item))
                 }
             }
             .show()
+    }
+
+
+    private fun createFolderDialog() {
+        val input = EditText(this).apply {
+            hint = "Nazwa folderu (np. Muzyka, Filmy z wakacji)"
+            setTextColor(pal.text); setHintTextColor(pal.muted)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Nowy folder / kolekcja")
+            .setView(input)
+            .setPositiveButton("Utwórz") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) { toast("Podaj nazwę folderu."); return@setPositiveButton }
+                io.execute {
+                    val id = store.createFolder(name)
+                    runOnUiThread {
+                        if (id > 0) { selectedFolderId = id; toast("Folder „$name” utworzony.") }
+                        else toast("Nie udało się utworzyć folderu.")
+                        renderTab(2)
+                    }
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showFolderMenu(folder: LibraryFolder) {
+        val labels = arrayOf(
+            "Zmień nazwę",
+            if (folder.hidden) "Pokaż folder" else "Ukryj folder",
+            "Usuń folder (pliki zostają)",
+            "Usuń folder z plikami"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("📁 ${folder.name}")
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> {
+                        val input = EditText(this).apply {
+                            setText(folder.name); setSelection(text.length)
+                            setTextColor(pal.text); setHintTextColor(pal.muted)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Zmień nazwę folderu")
+                            .setView(input)
+                            .setPositiveButton("Zapisz") { _, _ ->
+                                io.execute {
+                                    val ok = store.renameFolder(folder.id, input.text.toString().trim())
+                                    runOnUiThread {
+                                        toast(if (ok) "Zmieniono nazwę folderu."
+                                              else "Nie udało się — nazwa może już istnieć.")
+                                        renderTab(2)
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Anuluj", null).show()
+                    }
+                    1 -> io.execute {
+                        store.setFolderHidden(folder.id, !folder.hidden)
+                        runOnUiThread {
+                            toast(if (folder.hidden) "Folder jest znowu widoczny."
+                                  else "Folder ukryty. Pokażesz go przyciskiem „Ukryte foldery” (PIN/biometria, jeśli ustawione).")
+                            if (!folder.hidden && selectedFolderId == folder.id) selectedFolderId = -2L
+                            renderTab(2)
+                        }
+                    }
+                    2 -> io.execute {
+                        store.deleteFolder(folder.id, moveItemsToRoot = true)
+                        runOnUiThread {
+                            toast("Folder usunięty, pliki zostały w bibliotece.")
+                            selectedFolderId = -2L; renderTab(2)
+                        }
+                    }
+                    3 -> AlertDialog.Builder(this)
+                        .setTitle("Usunąć folder z plikami?")
+                        .setMessage("Wszystkie pliki z folderu „${folder.name}” zostaną trwale usunięte z biblioteki.")
+                        .setPositiveButton("Usuń wszystko") { _, _ ->
+                            io.execute {
+                                store.deleteFolder(folder.id, moveItemsToRoot = false)
+                                runOnUiThread {
+                                    toast("Folder i pliki usunięte.")
+                                    selectedFolderId = -2L; renderTab(2)
+                                }
+                            }
+                        }
+                        .setNegativeButton("Anuluj", null).show()
+                }
+            }
+            .show()
+    }
+
+    private fun moveItemToFolder(item: MediaItem) {
+        val folders = store.allFolders().filter { !it.hidden || hiddenUnlocked }
+        val labels = listOf("Bez folderu") + folders.map { "📁 " + it.name } + listOf("+ Nowy folder…")
+        AlertDialog.Builder(this)
+            .setTitle("Przenieś: ${item.title}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                when {
+                    which == 0 -> io.execute {
+                        store.setItemFolder(item.id, null)
+                        runOnUiThread { toast("Plik przeniesiony poza folder."); refreshLibraryList() }
+                    }
+                    which == labels.lastIndex -> createFolderDialog()
+                    else -> {
+                        val folder = folders[which - 1]
+                        io.execute {
+                            store.setItemFolder(item.id, folder.id)
+                            runOnUiThread { toast("Plik w folderze „${folder.name}”."); refreshLibraryList() }
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun editItemTags(item: MediaItem) {
+        val input = EditText(this).apply {
+            setText(item.tags.joinToString(", "))
+            hint = "tagi po przecinku, np. muzyka, wakacje"
+            setTextColor(pal.text); setHintTextColor(pal.muted)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Tagi: ${item.title}")
+            .setView(input)
+            .setPositiveButton("Zapisz") { _, _ ->
+                val tags = LibraryLogic.normalizeTags(input.text.toString())
+                io.execute {
+                    store.setItemTags(item.id, tags)
+                    runOnUiThread { toast("Tagi zapisane."); renderTab(2) }
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showDuplicateGroups() {
+        io.execute {
+            val groups = store.duplicateGroups()
+            runOnUiThread {
+                if (groups.isEmpty()) {
+                    toast("Nie znaleziono identycznych plików.")
+                    return@runOnUiThread
+                }
+                val labels = groups.map { group ->
+                    "${group.first().title} — ${group.size} kopie, " +
+                        Logic.formatSize(group.sumOf { it.sizeBytes })
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Identyczne pliki (${groups.size} grup)")
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        val group = groups[which]
+                        val keep = group.maxByOrNull { it.createdAt } ?: group.first()
+                        val extras = group.filter { it.id != keep.id }
+                        AlertDialog.Builder(this)
+                            .setTitle(keep.title)
+                            .setMessage("Znaleziono ${group.size} kopii. Zostawić najnowszą i usunąć pozostałe (${extras.size})?")
+                            .setPositiveButton("Usuń duplikaty") { _, _ ->
+                                io.execute {
+                                    extras.forEach { store.deleteMedia(it) }
+                                    runOnUiThread { toast("Usunięto ${extras.size} duplikatów."); renderTab(2) }
+                                }
+                            }
+                            .setNegativeButton("Anuluj", null).show()
+                    }
+                    .setNegativeButton("Zamknij", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun unlockHiddenFolders() {
+        if (prefs.pinHash.isBlank()) {
+            hiddenUnlocked = true
+            toast("Ukryte foldery pokazane. Ustaw PIN w Ustawieniach, aby chronić je kodem.")
+            renderTab(2)
+            return
+        }
+        verifyPinDialog("Ukryte foldery") {
+            hiddenUnlocked = true
+            renderTab(2)
+        }
     }
 
     private fun showDetails(item: MediaItem) {
@@ -1241,6 +2523,7 @@ class MainActivity : Activity() {
             append("Pobrano: ${dateFormat.format(Date(item.createdAt))}\n")
             append("Źródło: ${item.platform}\n")
             item.sourceUrl?.let { append("Link: $it\n") }
+            if (item.tags.isNotEmpty()) append("Tagi: " + item.tags.joinToString(", ") { "#$it" } + "\n")
             append("\nPlik jest w prywatnym folderze aplikacji i nie widnieje w galerii, dopóki go nie wyeksportujesz.")
         }
         AlertDialog.Builder(this).setTitle(item.title).setMessage(msg).setPositiveButton("OK", null).show()
@@ -1316,6 +2599,7 @@ class MainActivity : Activity() {
         return try {
             val file = File(item.path)
             if (!file.exists()) return false
+            if (uiPrefs.exportTreeUri.isNotBlank()) return exportToTree(item, file)
             val isAudio = item.isAudio
             val collection = if (isAudio) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -1342,6 +2626,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Eksport do folderu wybranego przez użytkownika (SAF). */
+    private fun exportToTree(item: MediaItem, file: File): Boolean {
+        return try {
+            val treeUri = Uri.parse(uiPrefs.exportTreeUri)
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val created = android.provider.DocumentsContract.createDocument(
+                contentResolver, parentUri, Logic.mimeFor(item.format), item.fileName)
+                ?: return false
+            contentResolver.openOutputStream(created)?.use { output ->
+                file.inputStream().use { input -> input.copyTo(output) }
+            } ?: return false
+            true
+        } catch (e: Exception) { false }
+    }
+
     private fun shareItem(item: MediaItem) {
         val uri = Uri.parse("content://$packageName.fileprovider/media/${Uri.encode(item.fileName)}")
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1359,16 +2659,39 @@ class MainActivity : Activity() {
         stat.availableBlocksLong * stat.blockSizeLong
     } catch (e: Exception) { 0L }
 
-    // ---------- zakładka Więcej ----------
+    // ---------- zakładka Ustawienia ----------
     private fun buildMore(column: LinearLayout) {
-        column.addView(text("Więcej", 26f, pal.text, bold = true))
-        column.addView(text("Ustawienia, historia i informacje o aplikacji.", 13f, pal.muted), lp(top = 4))
+        column.addView(text("Ustawienia", 26f, pal.text, bold = true))
+        column.addView(text("Wygląd, pobieranie, prywatność i informacje o aplikacji.", 13f, pal.muted), lp(top = 4))
 
         val settings = card()
         settings.addView(text("Ustawienia", 17f, pal.text, bold = true))
         settings.addView(settingRow("Domyślna jakość wideo", qualityLabel(prefs.defaultQuality)) { chooseDefaultQuality() }, lp(top = 8))
         settings.addView(settingRow("Domyślny format", if (prefs.defaultFormat == "mp3") "MP3 — tylko dźwięk" else "MP4 — film") { chooseDefaultFormat() })
-        settings.addView(settingRow("Motyw", PALETTES[prefs.theme.coerceIn(0, PALETTES.lastIndex)].name) { chooseTheme() })
+        settings.addView(settingRow("Tryb motywu", when (uiPrefs.themeMode) {
+            1 -> "Jasny"; 2 -> "Systemowy"; else -> "Ciemny"
+        }) {
+            chooseFromList("Tryb motywu", listOf("Ciemny", "Jasny", "Systemowy"), uiPrefs.themeMode) { i ->
+                uiPrefs.themeMode = i
+                pal = UiPrefs.effectivePalette(this, prefs, uiPrefs)
+                buildRoot(); renderTab(4)
+            }
+        })
+        settings.addView(settingRow("Paleta ciemnego motywu", PALETTES[prefs.theme.coerceIn(0, PALETTES.lastIndex)].name) { chooseTheme() })
+        settings.addView(settingRow("Kolor przewodni",
+            UiPrefs.ACCENTS.getOrNull(uiPrefs.accentIndex)?.first ?: "Z palety") {
+            val labels = listOf("Z palety") + UiPrefs.ACCENTS.map { it.first }
+            chooseFromList("Kolor przewodni", labels, uiPrefs.accentIndex + 1) { i ->
+                uiPrefs.accentIndex = i - 1
+                pal = UiPrefs.effectivePalette(this, prefs, uiPrefs)
+                buildRoot(); renderTab(4)
+            }
+        })
+        settings.addView(switchRow("Wykrywaj linki ze schowka", uiPrefs.clipboardDetect) {
+            uiPrefs.clipboardDetect = it
+            toast(if (it) "Przy otwartej aplikacji zaproponuję pobranie linku ze schowka."
+                  else "Wykrywanie linków ze schowka wyłączone.")
+        })
         settings.addView(switchRow("Powiadomienia o pobieraniu", prefs.notifications) {
             prefs.notifications = it
             toast(if (it) "Powiadomienia włączone." else "Powiadomienia o zakończeniu wyłączone (postęp w trakcie pobierania nadal będzie widoczny).")
@@ -1389,6 +2712,22 @@ class MainActivity : Activity() {
                 .setTitle("Lokalizacja zapisywania")
                 .setMessage("Wszystkie pobrania zapisują się w prywatnym folderze VideoSaver na telefonie. Inne aplikacje ani galeria ich nie widzą.\n\nAby plik pojawił się w galerii, użyj opcji „Zapisz w galerii” przy pliku albo zaznacz kilka plików w zakładce Pobrane. Eksport trafia do albumu VideoSaver (Movies/VideoSaver dla filmów, Music/VideoSaver dla muzyki).")
                 .setPositiveButton("OK", null).show()
+        })
+        settings.addView(settingRow("Folder eksportu",
+            if (uiPrefs.exportTreeUri.isBlank()) "Galeria (album VideoSaver)"
+            else "Wybrany folder na telefonie") {
+            val options = listOf("Galeria (album VideoSaver)", "Wybierz folder…")
+            chooseFromList("Folder eksportu", options, if (uiPrefs.exportTreeUri.isBlank()) 0 else 1) { i ->
+                if (i == 0) {
+                    uiPrefs.exportTreeUri = ""
+                    toast("Eksport będzie trafiał do galerii (album VideoSaver).")
+                    renderTab(4)
+                } else {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    runCatching { startActivityForResult(intent, REQ_EXPORT_TREE) }
+                        .onFailure { toast("Nie udało się otworzyć wyboru folderu.") }
+                }
+            }
         })
         column.addView(settings, lp(top = 16))
 
@@ -1426,6 +2765,161 @@ class MainActivity : Activity() {
         }
         column.addView(iconCard, lp(top = 14))
 
+
+        // pobieranie: formaty, szablony, szybkość, duplikaty, incognito
+        val downloadCard = card()
+        downloadCard.addView(text("Pobieranie", 17f, pal.text, bold = true))
+        downloadCard.addView(settingRow("Format dźwięku", prefs.audioFormat.uppercase()) {
+            chooseFromList("Format dźwięku", DownloadLogic.AUDIO_FORMATS.map { it.uppercase() },
+                DownloadLogic.AUDIO_FORMATS.indexOf(prefs.audioFormat)) { i ->
+                prefs.audioFormat = DownloadLogic.AUDIO_FORMATS[i]; renderTab(4)
+            }
+        }, lp(top = 8))
+        downloadCard.addView(settingRow("Jakość dźwięku",
+            DownloadLogic.AUDIO_QUALITIES.firstOrNull { it.first == prefs.audioQuality }?.second ?: "Najlepsza") {
+            chooseFromList("Jakość dźwięku", DownloadLogic.AUDIO_QUALITIES.map { it.second },
+                DownloadLogic.AUDIO_QUALITIES.indexOfFirst { it.first == prefs.audioQuality }) { i ->
+                prefs.audioQuality = DownloadLogic.AUDIO_QUALITIES[i].first; renderTab(4)
+            }
+        })
+        downloadCard.addView(settingRow("Kontener wideo", prefs.videoContainer.uppercase()) {
+            chooseFromList("Kontener wideo", DownloadLogic.VIDEO_CONTAINERS.map { it.uppercase() },
+                DownloadLogic.VIDEO_CONTAINERS.indexOf(prefs.videoContainer)) { i ->
+                prefs.videoContainer = DownloadLogic.VIDEO_CONTAINERS[i]; renderTab(4)
+            }
+        })
+        downloadCard.addView(settingRow("Szablon nazwy pliku",
+            DownloadLogic.NAME_TEMPLATES.firstOrNull { it.first == prefs.nameTemplate }?.second ?: "Tytuł") {
+            chooseFromList("Szablon nazwy pliku", DownloadLogic.NAME_TEMPLATES.map { it.second },
+                DownloadLogic.NAME_TEMPLATES.indexOfFirst { it.first == prefs.nameTemplate }) { i ->
+                prefs.nameTemplate = DownloadLogic.NAME_TEMPLATES[i].first; renderTab(4)
+            }
+        })
+        downloadCard.addView(settingRow("Równoległe fragmenty",
+            "${prefs.concurrentFragments} (więcej = szybciej, ale platforma może ograniczać)") {
+            chooseFromList("Równoległe fragmenty pobierania",
+                DownloadLogic.CONCURRENT_CHOICES.map { it.toString() },
+                DownloadLogic.CONCURRENT_CHOICES.indexOf(prefs.concurrentFragments)) { i ->
+                prefs.concurrentFragments = DownloadLogic.CONCURRENT_CHOICES[i]; renderTab(4)
+            }
+        })
+        downloadCard.addView(settingRow("Limit prędkości",
+            if (prefs.rateLimitKbps == 0) "Bez limitu" else "${prefs.rateLimitKbps} KB/s") {
+            chooseFromList("Limit prędkości pobierania",
+                DownloadLogic.RATE_LIMIT_CHOICES.map { if (it == 0) "Bez limitu" else "$it KB/s" },
+                DownloadLogic.RATE_LIMIT_CHOICES.indexOf(prefs.rateLimitKbps)) { i ->
+                prefs.rateLimitKbps = DownloadLogic.RATE_LIMIT_CHOICES[i]; renderTab(4)
+            }
+        })
+        downloadCard.addView(switchRow("Nie pobieraj duplikatów", prefs.skipDuplicates) {
+            prefs.skipDuplicates = it
+            toast(if (it) "Materiał już będący w bibliotece nie pobierze się drugi raz."
+                  else "Duplikaty będą pobierane ponownie.")
+        })
+        downloadCard.addView(switchRow("Tryb incognito (bez historii)", prefs.incognito) {
+            prefs.incognito = it
+            toast(if (it) "Historia pobierania nie będzie zapisywana. Pliki nadal trafiają do biblioteki."
+                  else "Historia pobierania włączona.")
+        })
+        column.addView(downloadCard, lp(top = 14))
+
+        // napisy i metadane
+        val subsCard = card()
+        subsCard.addView(text("Napisy i metadane", 17f, pal.text, bold = true))
+        subsCard.addView(switchRow("Pobieraj napisy", prefs.subtitles) {
+            prefs.subtitles = it; renderTab(4)
+        })
+        if (prefs.subtitles) {
+            subsCard.addView(settingRow("Języki napisów", prefs.subtitleLangs.uppercase()) {
+                val input = EditText(this).apply {
+                    setText(prefs.subtitleLangs)
+                    hint = "np. pl,en"
+                    setTextColor(pal.text); setHintTextColor(pal.muted)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Języki napisów")
+                    .setMessage("Kody języków po przecinku, np. pl,en,de. Dostępne języki dla konkretnego filmu zobaczysz w „Więcej opcji” po sprawdzeniu linku.")
+                    .setView(input)
+                    .setPositiveButton("Zapisz") { _, _ ->
+                        prefs.subtitleLangs = DownloadLogic.subtitleLangsArg(input.text.toString())
+                        renderTab(4)
+                    }
+                    .setNegativeButton("Anuluj", null).show()
+            })
+            subsCard.addView(switchRow("Napisy automatyczne", prefs.autoSubtitles) { prefs.autoSubtitles = it })
+            subsCard.addView(switchRow("Osadzaj napisy w filmie", prefs.embedSubtitles && !prefs.separateSrt) {
+                prefs.embedSubtitles = it; if (it) prefs.separateSrt = false; renderTab(4)
+            })
+            subsCard.addView(switchRow("Osobny plik .srt", prefs.separateSrt) {
+                prefs.separateSrt = it; if (it) prefs.embedSubtitles = false; renderTab(4)
+            })
+        }
+        subsCard.addView(switchRow("Metadane (tytuł, autor)", prefs.embedMetadata) { prefs.embedMetadata = it })
+        subsCard.addView(switchRow("Okładka z miniatury", prefs.embedThumbnail) { prefs.embedThumbnail = it })
+        subsCard.addView(switchRow("Rozdziały w filmie", prefs.embedChapters) { prefs.embedChapters = it })
+        column.addView(subsCard, lp(top = 14))
+
+        // SponsorBlock
+        val sponsorCard = card()
+        sponsorCard.addView(text("SponsorBlock", 17f, pal.text, bold = true))
+        sponsorCard.addView(text(
+            "Oznaczanie albo usuwanie segmentów sponsorskich i podobnych w filmach z YouTube (baza SponsorBlock).",
+            13f, pal.muted), lp(top = 4))
+        sponsorCard.addView(settingRow("Tryb", when (prefs.sponsorBlockMode) {
+            1 -> "Oznaczaj segmenty (rozdziały)"
+            2 -> "Usuwaj segmenty"
+            else -> "Wyłączony"
+        }) {
+            chooseFromList("SponsorBlock",
+                listOf("Wyłączony", "Oznaczaj segmenty (rozdziały)", "Usuwaj segmenty"),
+                prefs.sponsorBlockMode) { i ->
+                prefs.sponsorBlockMode = i; renderTab(4)
+            }
+        }, lp(top = 8))
+        if (prefs.sponsorBlockMode != 0) {
+            val chosen = prefs.sponsorCategories
+            sponsorCard.addView(settingRow("Kategorie",
+                DownloadLogic.SPONSOR_CATEGORIES.filterKeys { it in chosen }.values
+                    .joinToString(", ").ifEmpty { "Brak — wybierz kategorie" }) {
+                val ids = DownloadLogic.SPONSOR_CATEGORIES.keys.toList()
+                val labels = DownloadLogic.SPONSOR_CATEGORIES.values.toTypedArray()
+                val checked = BooleanArray(ids.size) { ids[it] in prefs.sponsorCategories }
+                AlertDialog.Builder(this)
+                    .setTitle("Kategorie SponsorBlock")
+                    .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+                    .setPositiveButton("Zapisz") { _, _ ->
+                        prefs.sponsorCategories = ids.filterIndexed { i, _ -> checked[i] }.toSet()
+                        renderTab(4)
+                    }
+                    .setNegativeButton("Anuluj", null).show()
+            })
+        }
+        column.addView(sponsorCard, lp(top = 14))
+
+        // kopia zapasowa
+        val backupCard = card()
+        backupCard.addView(text("Kopia zapasowa", 17f, pal.text, bold = true))
+        backupCard.addView(text("Ustawienia i historia pobierania w pliku JSON. Pliki z biblioteki nie są kopiowane.",
+            13f, pal.muted), lp(top = 4))
+        backupCard.addView(ghostButton("Eksportuj kopię zapasową") {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, "videosaver-kopia.json")
+            }
+            runCatching { startActivityForResult(intent, REQ_BACKUP_EXPORT) }
+                .onFailure { toast("Nie udało się otworzyć wyboru pliku.") }
+        }, lp(top = 12))
+        backupCard.addView(ghostButton("Importuj kopię zapasową") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            runCatching { startActivityForResult(intent, REQ_BACKUP_IMPORT) }
+                .onFailure { toast("Nie udało się otworzyć wyboru pliku.") }
+        }, lp(top = 10))
+        column.addView(backupCard, lp(top = 14))
+
         // silnik
         val engineCard = card()
         engineCard.addView(text("Silnik pobierania", 17f, pal.text, bold = true))
@@ -1446,7 +2940,7 @@ class MainActivity : Activity() {
             14f, pal.muted
         ), lp(top = 6))
         storage.addView(ghostButton("Wyczyść nieudane pobrania z historii") {
-            io.execute { store.clearFailedHistory(); runOnUiThread { toast("Wyczyszczono nieudane pobrania."); renderTab(2) } }
+            io.execute { store.clearFailedHistory(); runOnUiThread { toast("Wyczyszczono nieudane pobrania."); renderTab(4) } }
         }, lp(top = 12))
         storage.addView(ghostButton("Usuń wszystkie pliki z biblioteki") {
             AlertDialog.Builder(this)
@@ -1455,55 +2949,86 @@ class MainActivity : Activity() {
                 .setPositiveButton("Usuń wszystko") { _, _ ->
                     io.execute {
                         store.deleteAllMedia(); selectedIds.clear()
-                        runOnUiThread { toast("Biblioteka wyczyszczona."); renderTab(2) }
+                        runOnUiThread { toast("Biblioteka wyczyszczona."); renderTab(4) }
                     }
                 }
                 .setNegativeButton("Anuluj", null).show()
         }, lp(top = 10))
         column.addView(storage, lp(top = 14))
 
-        // historia
-        val historyCard = card()
-        historyCard.addView(text("Historia pobierania", 17f, pal.text, bold = true))
-        val history = store.history(30)
-        if (history.isEmpty()) {
-            historyCard.addView(text("Brak wpisów. Historia pobrań i importów pojawi się tutaj.", 14f, pal.muted), lp(top = 6))
-        } else {
-            val dateFormat = SimpleDateFormat("d MMM, HH:mm", Locale("pl", "PL"))
-            history.forEach { entry ->
-                val icon = when (entry.status) { "OK" -> "✓"; "ANULOWANO" -> "○"; else -> "!" }
-                val color = when (entry.status) { "OK" -> pal.accent; "ANULOWANO" -> pal.muted; else -> 0xFFFF5252.toInt() }
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                row.addView(text(icon, 15f, color, bold = true).apply {
-                    gravity = Gravity.CENTER
-                    background = rounded(pal.surface, 999, pal.stroke)
-                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                })
-                val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                info.addView(text(entry.title.ifBlank { entry.url }, 14f, pal.text, bold = true).apply { maxLines = 2 })
-                info.addView(text("${entry.platform} • ${dateFormat.format(Date(entry.createdAt))}", 12f, pal.muted))
-                if (entry.message.isNotBlank()) info.addView(text(entry.message, 12f, pal.muted))
-                row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
-                historyCard.addView(row, lp(top = 12))
+        // prywatność i dane
+        val privacyCard = card()
+        privacyCard.addView(text("Prywatność i dane", 17f, pal.text, bold = true))
+        privacyCard.addView(text(
+            "Bez rejestracji i konta. Pliki nie wychodzą na żadne serwery — " +
+            "z wyjątkiem pobierania wskazanego materiału i bannera reklamowego.",
+            13f, pal.muted), lp(top = 4))
+        privacyCard.addView(settingRow("Automatyczne porządkowanie",
+            when (prefs.autoOrganize) { 1 -> "Foldery wg platformy"; 2 -> "Foldery wg formatu"; else -> "Wyłączone" }) {
+            chooseFromList("Automatyczne porządkowanie",
+                listOf("Wyłączone", "Foldery wg platformy (YouTube, TikTok…)", "Foldery wg formatu (MP4, MP3…)"),
+                prefs.autoOrganize) { i ->
+                prefs.autoOrganize = i
+                toast("Automatyczne porządkowanie: " +
+                    listOf("wyłączone", "foldery wg platformy", "foldery wg formatu")[i] + ".")
+                renderTab(4)
             }
-            historyCard.addView(ghostButton("Wyczyść całą historię") {
-                io.execute { store.clearHistory(); runOnUiThread { toast("Historia wyczyszczona."); renderTab(2) } }
-            }, lp(top = 14))
+        }, lp(top = 8))
+        privacyCard.addView(settingRow("Blokada PIN",
+            if (prefs.pinHash.isBlank()) "Wyłączona" else "Włączona") { managePin() }, lp(top = 8))
+        if (prefs.pinHash.isNotBlank()) {
+            privacyCard.addView(switchRow("Odblokowanie biometrią", prefs.biometricUnlock) {
+                prefs.biometricUnlock = it
+            })
         }
-        column.addView(historyCard, lp(top = 14))
+        privacyCard.addView(ghostButton("Usuń historię pobierania") {
+            AlertDialog.Builder(this)
+                .setTitle("Usunąć historię?")
+                .setMessage("Cała historia pobierania zostanie usunięta. Pliki w bibliotece zostają.")
+                .setPositiveButton("Usuń") { _, _ ->
+                    io.execute { store.clearHistory(); runOnUiThread { toast("Historia usunięta."); renderTab(4) } }
+                }
+                .setNegativeButton("Anuluj", null).show()
+        }, lp(top = 12))
+        privacyCard.addView(ghostButton("Wyczyść pamięć podręczną") {
+            io.execute {
+                var bytes = 0L
+                cacheDir.listFiles()?.forEach { f ->
+                    bytes += f.length(); runCatching { f.delete() }
+                }
+                runOnUiThread { toast("Wyczyszczono pamięć podręczną (${Logic.formatSize(bytes)}).") }
+            }
+        }, lp(top = 10))
+        column.addView(privacyCard, lp(top = 14))
 
         // informacje
         val infoCard = card()
         infoCard.addView(text("Informacje", 17f, pal.text, bold = true))
         infoCard.addView(settingRow("Pomoc", "Jak pobierać, eksportować i odtwarzać") { showHelp() }, lp(top = 8))
-        infoCard.addView(settingRow("Polityka prywatności", "Brak konta, brak analityki, pliki lokalnie") { showPrivacy() })
-        infoCard.addView(settingRow("O aplikacji", "VideoSaver 1.1.0 • licencja GPL-3.0") { showAbout() })
+        infoCard.addView(settingRow("Prywatność reklam", when (prefs.adsConsent) {
+            1 -> "Banner Start.io: reklamy spersonalizowane"
+            0 -> "Banner Start.io: reklamy niespersonalizowane"
+            else -> "Banner Start.io: nie wybrano"
+        }) { showAdsConsentDialog { startAds(); renderTab(4) } })
+        infoCard.addView(settingRow("Polityka prywatności", "Brak konta, pliki lokalnie, banner Start.io") { showPrivacy() })
+        infoCard.addView(settingRow("O aplikacji", "VideoSaver 1.2.0 • licencja GPL-3.0") { showAbout() })
         column.addView(infoCard, lp(top = 14))
 
         column.addView(
             text("Pobieraj tylko własne materiały i takie, do których masz prawa. Szanuj prawa autorskie oraz regulaminy platform.", 12f, pal.muted),
             lp(top = 16)
         )
+    }
+
+    private fun chooseFromList(title: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(labels.toTypedArray(), selected.coerceAtLeast(0)) { dialog, which ->
+                dialog.dismiss()
+                onPick(which)
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
     }
 
     private fun qualityLabel(height: Int): String = if (height <= 0) "Najlepsza dostępna" else "${height}p"
@@ -1596,7 +3121,7 @@ class MainActivity : Activity() {
                 )
             }
             prefs.iconVariant = variant.id
-            renderTab(2)
+            renderTab(4)
             AlertDialog.Builder(this)
                 .setTitle("Ikona zmieniona: ${variant.label}")
                 .setMessage(
@@ -1619,7 +3144,7 @@ class MainActivity : Activity() {
             .setItems(labels) { _, which ->
                 prefs.defaultQuality = heights[which]
                 selectedHeight = heights[which]
-                renderTab(2)
+                renderTab(4)
             }.show()
     }
 
@@ -1629,7 +3154,7 @@ class MainActivity : Activity() {
             .setItems(arrayOf("MP4 — film", "MP3 — tylko dźwięk")) { _, which ->
                 prefs.defaultFormat = if (which == 1) "mp3" else "mp4"
                 selectedFormat = prefs.defaultFormat
-                renderTab(2)
+                renderTab(4)
             }.show()
     }
 
@@ -1638,9 +3163,9 @@ class MainActivity : Activity() {
             .setTitle("Motyw")
             .setItems(PALETTES.map { it.name }.toTypedArray()) { _, which ->
                 prefs.theme = which
-                pal = PALETTES[which]
+                pal = UiPrefs.effectivePalette(this, prefs, uiPrefs)
                 buildRoot()
-                renderTab(2)
+                renderTab(4)
             }.show()
     }
 
@@ -1649,6 +3174,155 @@ class MainActivity : Activity() {
         val tv = text(body, 14f, pal.text).apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
         scroll.addView(tv)
         AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("OK", null).show()
+    }
+
+
+    // ---------- blokada PIN / biometria ----------
+    private fun showLockScreen() {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+        }
+        column.addView(text("🔒", 44f, pal.text).apply { gravity = Gravity.CENTER })
+        column.addView(text("VideoSaver jest zablokowany", 21f, pal.text, bold = true)
+            .apply { gravity = Gravity.CENTER }, lp(top = 12))
+        column.addView(text("Wpisz PIN, aby otworzyć bibliotekę.", 14f, pal.muted)
+            .apply { gravity = Gravity.CENTER }, lp(top = 6))
+        val input = pinInput()
+        column.addView(input, lp(top = 18))
+        column.addView(primaryButton("Odblokuj") {
+            if (LibraryLogic.verifyPin(input.text.toString(), prefs.pinHash)) {
+                appUnlocked = true
+                hiddenUnlocked = true
+                buildRoot()
+                renderTab(0)
+            } else toast("Nieprawidłowy PIN.")
+        }, lp(top = 14))
+        if (prefs.biometricUnlock) {
+            column.addView(ghostButton("Odblokuj biometrią") {
+                biometricPrompt {
+                    appUnlocked = true
+                    hiddenUnlocked = true
+                    buildRoot()
+                    renderTab(0)
+                }
+            }, lp(top = 10))
+            column.post { biometricPrompt {
+                appUnlocked = true
+                hiddenUnlocked = true
+                buildRoot()
+                renderTab(0)
+            } }
+        }
+        contentBox.removeAllViews()
+        contentBox.addView(column)
+        navBox.visibility = View.GONE
+        bannerBox.visibility = View.GONE
+    }
+
+    private fun pinInput(): EditText = EditText(this).apply {
+        hint = "PIN (4–8 cyfr)"
+        inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+            android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        setHintTextColor(pal.muted); setTextColor(pal.text); textSize = 18f
+        gravity = Gravity.CENTER
+        background = rounded(pal.surface, 14, pal.stroke)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+
+    private fun biometricPrompt(onSuccess: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 28) {
+            toast("Biometria wymaga Androida 9 lub nowszego — użyj PIN-u.")
+            return
+        }
+        val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle("VideoSaver")
+            .setSubtitle("Potwierdź tożsamość, aby odblokować")
+            .setNegativeButton("Użyj PIN-u", mainExecutor) { _, _ -> }
+            .build()
+        prompt.authenticate(
+            android.os.CancellationSignal(), mainExecutor,
+            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?
+                ) = onSuccess()
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    if (errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
+                        errorCode != 13 /* BIOMETRIC_ERROR_NEGATIVE_BUTTON */) {
+                        toast("Biometria niedostępna: ${errString ?: "błąd"}. Użyj PIN-u.")
+                    }
+                }
+            }
+        )
+    }
+
+    private fun verifyPinDialog(title: String, onSuccess: () -> Unit) {
+        val input = pinInput()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(4))
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Wpisz PIN aplikacji.")
+            .setView(box)
+            .setPositiveButton("Odblokuj") { _, _ ->
+                if (LibraryLogic.verifyPin(input.text.toString(), prefs.pinHash)) onSuccess()
+                else toast("Nieprawidłowy PIN.")
+            }
+            .setNegativeButton("Anuluj", null)
+        if (prefs.biometricUnlock) {
+            dialog.setNeutralButton("Biometria") { _, _ -> biometricPrompt(onSuccess) }
+        }
+        dialog.show()
+    }
+
+    private fun managePin() {
+        if (prefs.pinHash.isBlank()) {
+            val input = pinInput()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(14), dp(20), dp(4))
+                addView(input)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Ustaw PIN")
+                .setMessage("PIN (4–8 cyfr) będzie wymagany przy otwarciu aplikacji i do pokazania ukrytych folderów. Zapamiętaj go — bez PIN-u nie otworzysz aplikacji (pomaga odinstalowanie, ale usuwa bibliotekę).")
+                .setView(box)
+                .setPositiveButton("Ustaw PIN") { _, _ ->
+                    val pin = input.text.toString()
+                    if (!LibraryLogic.isValidPin(pin)) {
+                        toast("PIN musi mieć 4–8 cyfr.")
+                        return@setPositiveButton
+                    }
+                    prefs.pinHash = LibraryLogic.hashPin(pin)
+                    appUnlocked = true
+                    toast("PIN ustawiony. Blokada zadziała przy następnym otwarciu aplikacji.")
+                    renderTab(4)
+                }
+                .setNegativeButton("Anuluj", null)
+                .show()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Blokada PIN")
+                .setItems(arrayOf("Zmień PIN", "Wyłącz PIN")) { _, which ->
+                    verifyPinDialog("Potwierdź PIN") {
+                        if (which == 1) {
+                            prefs.pinHash = ""
+                            prefs.biometricUnlock = false
+                            toast("Blokada PIN wyłączona.")
+                            renderTab(4)
+                        } else {
+                            prefs.pinHash = ""
+                            managePin()
+                        }
+                    }
+                }
+                .setNegativeButton("Anuluj", null)
+                .show()
+        }
     }
 
     private fun showHelp() = showTextDialog("Pomoc", """
@@ -1662,37 +3336,61 @@ class MainActivity : Activity() {
         Jeśli wkleisz link z playlistą (np. z YouTube), aplikacja zapyta, czy pobrać tylko ten jeden film, wybrane filmy z listy, czy całą playlistę. Filmy z playlisty pobierają się po kolei do prywatnej biblioteki, a na końcu dostaniesz podsumowanie, ile się udało. Z jednej playlisty pobierze się maksymalnie 200 filmów.
 
         Gdzie zapisują się pliki
-        Wszystkie pobrania trafiają do prywatnej biblioteki VideoSaver (zakładka Pobrane). Nie pojawiają się w galerii telefonu. Aby zapisać plik w galerii, otwórz menu „⋮” przy pliku i wybierz „Zapisz w galerii”, albo przytrzymaj kilka kart, zaznacz je i wyeksportuj wsadowo.
+        Wszystkie pobrania trafiają do prywatnej biblioteki VideoSaver (zakładka Biblioteka). Nie pojawiają się w galerii telefonu. Aby zapisać plik w galerii, otwórz menu „⋮” przy pliku i wybierz „Zapisz w galerii”, albo przytrzymaj kilka kart, zaznacz je i wyeksportuj wsadowo.
+
+        Edytor
+        W menu „⋮” przy pliku wybierz „Edytuj”. Możesz przyciąć film, zmienić prędkość, wyciągnąć dźwięk do MP3, skompresować, obrócić, wykadrować (16:9, 9:16, 1:1) i zmienić głośność. Edytor jest darmowy i działa na telefonie; zapisuje kopię do biblioteki, oryginał zostaje bez zmian.
 
         Odtwarzacz
         Dotknij kartę pliku, aby odtworzyć go w aplikacji. Odtwarzacz pamięta miejsce przerwania, ma przewijanie, regulację głośności i jasności oraz pełny ekran.
 
         Gdy pobieranie nie działa
         • Sprawdź połączenie z internetem.
-        • Zaktualizuj silnik pobierania w zakładce Więcej.
+        • Zaktualizuj silnik pobierania w zakładce Ustawienia.
         • Filmy prywatne, z ograniczeniem wiekowym albo wymagające logowania na platformie nie pobiorą się — aplikacja nie omija zabezpieczeń platform.
         • Jeśli włączony jest tryb „Tylko Wi-Fi”, połącz się z siecią Wi-Fi.
 
         Import
         Przycisk „Importuj plik z telefonu” kopiuje wybrany film lub muzykę do prywatnej biblioteki, bez ruszania oryginału.
+
+        Więcej opcji pobierania
+        Pod wyborem formatu znajdziesz zwijaną sekcję „Więcej opcji”: kontener MP4/MKV albo format dźwięku (MP3/M4A/OPUS/FLAC/WAV) i jego jakość, napisy z wyborem języka, oraz fragment filmu od–do. Możesz też wkleić kilka linków naraz — wszystkie trafią do kolejki. Udostępniając link do „VideoSaver — szybkie pobieranie”, pobierzesz go od razu wg domyślnych ustawień, bez otwierania aplikacji.
+
+        Zakładka Pobieranie
+        Menedżer pobierania: bieżące pobrania z prędkością i czasem do końca, kolejka z priorytetami i przesuwaniem, pauza i wznowienie, harmonogram (godzina startu, tylko Wi-Fi, tylko na ładowarce, dozwolone godziny) oraz historia z ponawianiem nieudanych pobrań jednym tapnięciem.
+
+        Biblioteka
+        Foldery i kolekcje, tagi, widok siatki i listy, sortowanie, wyszukiwarka, zaznaczanie wielu plików i masowy eksport/usuwanie, wykrywanie identycznych plików. Folder możesz ukryć — pokaże się po odblokowaniu PIN-em/biometrią.
+
+        Narzędzia
+        Edytor, konwerter formatów, miniatura z wybranej klatki, napisy (pobieranie, import i eksport SRT/VTT), udostępnianie plików przez Wi-Fi w sieci domowej oraz import/eksport list linków.
+
+        Odtwarzacz
+        Pełny ekran, gesty głośności i jasności, prędkość, napisy z pliku przy filmie, Picture-in-Picture. Muzyka gra w tle ze sterowaniem z powiadomienia i ekranu blokady, z kolejką, powtarzaniem i losowaniem.
+
+        Ustawienia
+        Motyw ciemny/jasny/systemowy i kolor przewodni, ikona aplikacji (8 kolorów), metadane i okładka, rozdziały, SponsorBlock, szablony nazw, równoległe fragmenty i limit prędkości, duplikaty, incognito, kopia zapasowa, PIN i biometria, wykrywanie linków ze schowka oraz folder eksportu.
     """.trimIndent())
 
     private fun showPrivacy() = showTextDialog("Polityka prywatności", """
         VideoSaver nie wymaga konta i nie zbiera danych o Tobie.
 
         • Brak konta i logowania.
-        • Brak analityki, reklam i śledzenia.
+        • Brak analityki i śledzenia przez aplikację. Jedyna reklama to banner sieci Start.io w zakładkach Biblioteka i Ustawienia; cała aplikacja, w tym edytor filmów, jest darmowa i niczego nie odblokowujesz reklamami.
+        • Start.io może przetwarzać identyfikator reklamowy i podstawowe dane o urządzeniu, aby wyświetlić banner. Przy pierwszym uruchomieniu wybierasz, czy reklamy mają być spersonalizowane; wybór zmienisz w zakładce Ustawienia → Prywatność reklam.
         • Pobrane pliki, miniatury, historia pobierania i ustawienia są przechowywane wyłącznie lokalnie na Twoim telefonie, w prywatnym folderze aplikacji.
-        • Aplikacja łączy się z internetem tylko po to, aby: pobrać wskazany przez Ciebie materiał z platformy, pobrać jego miniaturę oraz zaktualizować silnik pobierania (yt-dlp).
+        • Aplikacja łączy się z internetem tylko po to, aby: pobrać wskazany przez Ciebie materiał z platformy, pobrać jego miniaturę, zaktualizować silnik pobierania (yt-dlp) oraz wyświetlić banner reklamowy Start.io.
         • Linki, które wklejasz, nie są wysyłane nigdzie poza platformę, z której pobierasz materiał.
-        • Eksport do galerii i udostępnianie pliku następują wyłącznie na Twoje wyraźne działanie.
+        • Eksport do galerii/folderu, udostępnianie pliku i udostępnianie przez Wi-Fi (lokalny serwer w Twojej sieci domowej, z kodem w linku) następują wyłącznie na Twoje wyraźne działanie.
+        • Wykrywanie linków ze schowka działa tylko po włączeniu w ustawieniach i tylko przy otwartej aplikacji.
+        • Blokada PIN/biometria chroni dostęp do aplikacji lokalnie; PIN nie jest nigdzie wysyłany.
         • Usunięcie aplikacji usuwa jej prywatną bibliotekę wraz z plikami. Kopie wyeksportowane do galerii pozostają pod Twoją kontrolą.
 
         Pobieraj tylko własne materiały i takie, do których masz prawa. Szanuj prawa autorskie oraz regulaminy platform.
     """.trimIndent())
 
     private fun showAbout() = showTextDialog("O aplikacji", """
-        VideoSaver 1.1.0
+        VideoSaver 1.2.0
 
         Pobieranie i zarządzanie filmami oraz muzyką w prywatnej bibliotece na telefonie, z ręcznym eksportem do galerii.
 

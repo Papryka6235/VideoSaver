@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pl.antoni.videosaver">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="pl.antoni.videosaver">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Identyfikator reklamowy wyłącznie do bannera Start.io (Biblioteka/Ustawienia). -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
 
     <application
         android:label="VideoSaver"
@@ -16,6 +23,23 @@
         android:supportsRtl="true"
         android:extractNativeLibs="true"
         android:usesCleartextTraffic="true">
+        <!-- Start.io: tylko banner. Splash i return ads wyłączone; auto-init
+             provider usunięty — SDK inicjalizowane w kodzie po zgodzie
+             prywatności, App ID wyłącznie w AdsConfig.STARTIO_APP_ID. -->
+        <meta-data
+            android:name="com.startapp.sdk.RETURN_ADS_ENABLED"
+            android:value="false" />
+        <meta-data
+            android:name="com.startapp.sdk.SPLASH_ENABLED"
+            android:value="false" />
+        <meta-data
+            android:name="com.startapp.sdk.MIXED_AUDIENCE"
+            android:value="false" />
+        <provider
+            android:name="com.startapp.sdk.adsbase.StartAppInitProvider"
+            android:authorities="${applicationId}.startappinitprovider"
+            android:exported="false"
+            tools:node="remove" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -29,7 +53,7 @@
         </activity>
 
         <!-- Warianty ikony aplikacji: dokładnie jeden alias włączony naraz
-             (przełączane w Więcej → Ikona aplikacji). -->
+             (przełączane w Ustawieniach → Ikona aplikacji). -->
         <activity-alias
             android:name=".IconOriginal"
             android:targetActivity=".MainActivity"
@@ -134,10 +158,49 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <!-- Szybkie pobieranie z menu udostępniania (karta na dole ekranu). -->
+        <activity
+            android:name=".QuickDownloadActivity"
+            android:exported="true"
+            android:label="VideoSaver — szybkie pobieranie"
+            android:theme="@style/Theme.VideoSaver.Quick"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".EditorActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity
             android:name=".PlayerActivity"
             android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+        <service
+            android:name=".AudioPlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver
+            android:name=".ScheduleReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".VideoSaverWidget"
+            android:exported="true"
+            android:label="VideoSaver">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
         <service
             android:name=".DownloadService"
             android:exported="false"

@@ -203,3 +203,84 @@ linku i przycisk MP3, podgląd po „Sprawdź link”.
 - Testy logiki: 107 OK / 0 FAIL (playlisty, limit, paczka, ikony).
   Prawdziwe pobranie playlisty i zmiana ikony w launcherze Samsunga
   do weryfikacji na Galaxy A25.
+
+## v1.2.0 „giga wersja" (2026-12-13, versionCode 4)
+
+Decyzje Antoniego: „Sam baner, a edytor i wszystko ma być za zero" + „zrób teraz
+jedną giga wersję apki". Jedyna reklama: banner Start.io App ID **211364845**
+w zakładkach Biblioteka i Ustawienia. Bez rewarded/interstitiali/native/Premium.
+
+### Technologia (uczciwie)
+Natywne widoki Kotlin + SQLite + foreground Service, budowa ręczna
+(`build-manual/build.sh`, Gradle daemon nie działa w środowisku; pliki Gradle
+zaktualizowane dla Android Studio). Odpowiedniki briefu: Compose → natywne
+widoki programowe, Room → SQLiteOpenHelper z migracjami, WorkManager →
+foreground Service + AlarmManager (niedokładne alarmy), Media3/ExoPlayer →
+VideoView/MediaPlayer + MediaSession frameworkowa. Nie udajemy użycia
+bibliotek, których nie ma w APK.
+
+### Wdrożone
+- 5 zakładek: Główna / Pobieranie / Biblioteka / Narzędzia / Ustawienia;
+  motyw ciemny (3 palety)/jasny/systemowy, kolor przewodni (8), zaokrąglone
+  karty, animacje przejść, ekran główny bez przewijania.
+- Pobieranie: serwisy yt-dlp (YouTube/TikTok/Instagram/Facebook/X/Reddit/Vimeo…),
+  MP4/MKV, MP3/M4A/OPUS/FLAC/WAV z jakością, 360p–4K wg źródła, playlisty,
+  wiele linków, fragment od–do, napisy (język, auto, osadzane/osobny SRT),
+  metadane/okładka, rozdziały, SponsorBlock, szablony nazw, równoległe fragmenty,
+  limit prędkości, duplikaty/archiwum, incognito, podgląd z rozmiarem,
+  folder eksportu (galeria albo SAF), szybka karta z udostępniania,
+  wykrywanie schowka (opt-in, tylko przy otwartej aplikacji), widget.
+- Menedżer: równoczesne 1–3 (domyślnie 1), kolejka z priorytetami i ↑/↓,
+  pauza/wznowienie (yt-dlp `--continue`, pliki bezpośrednie Range), pauza/wznów
+  wszystkich, auto-ponawianie błędów sieciowych 0–3 z backoffem, prędkość/ETA,
+  powiadomienia z akcjami, historia z „Ponów", trwała kolejka JSON w prefs
+  (poza incognito), statystyki.
+- Harmonogram: godzina startu, tylko Wi-Fi, tylko ładowarka, dozwolone godziny
+  (też przez północ), anulowanie zaplanowanych; alarmy niedokładne
+  (`setAndAllowWhileIdle`), odmowa startu FGS w tle → powiadomienie
+  „Pobierz teraz". Bez BOOT_COMPLETED (świadomie).
+- Biblioteka: siatka/lista, foldery/kolekcje (+ukryte), tagi, sortowanie
+  data/nazwa/rozmiar/długość, wyszukiwarka, filtry, zaznaczanie wielu,
+  masowe usuwanie/eksport, informacje o pliku, identyczne pliki
+  (rozmiar+nazwa bazowa albo URL+format), przenoszenie, auto-porządkowanie.
+  Baza v2→v3: folders + media.folder_id/tags, migracja idempotentna,
+  dane z v1.1.0 zachowane.
+- Odtwarzacz: pełny ekran, gesty głośności/jasności, ±10 s podwójnym
+  stuknięciem, prędkość, wznawianie, napisy .srt/.vtt przy filmie,
+  auto-obracanie, PiP z akcją play/pauza; audio w tle (AudioPlayerService,
+  MediaSession, powiadomienie/ekran blokady/słuchawki, kolejka, repeat/shuffle,
+  prędkość, audio focus).
+- Narzędzia: edytor (przycinanie z klatkami i podglądem fragmentu, prędkość,
+  MP3, kompresja z szacowanym rozmiarem, obrót/kadr, głośność; kopia do
+  biblioteki), konwerter MP4/MKV/MP3/M4A/OPUS/FLAC/WAV, miniatura z klatki
+  do galerii, napisy (pobieranie/import/eksport SRT/VTT), Wi-Fi share
+  (lokalny HTTP z kodem, tylko LAN, po włączeniu), listy linków import/eksport,
+  kopia zapasowa JSON (bez PIN-u).
+- Prywatność: PIN (SHA-256, blokada lokalna UI, nie szyfrowanie plików),
+  biometria frameworkowa, ukrywanie folderów, usuwanie historii, czyszczenie
+  cache, bez rejestracji.
+- Banner Start.io SDK 5.5.2 jak w ZyskFlip/ReflexX: zgoda przy pierwszym
+  uruchomieniu, „Prywatność reklam" w Ustawieniach, splash/return wyłączone,
+  auto-init provider usunięty, banner widoczny dopiero po załadowaniu.
+
+### Świadomie pominięte (z powodami, kandydaci na później)
+- Synchronizacja chmurowa — brak serwera/konta; zastąpiona kopią zapasową
+  pliku JSON i listami linków.
+- Kod QR dla Wi-Fi share — brak biblioteki QR; pokazywany link z kodem
+  do skopiowania.
+- Cookies/logowanie, własne komendy yt-dlp, terminal, aria2c, teksty piosenek,
+  DeArrow, obserwowanie kanałów — ryzyko/zakres (jak w pakiecie Seal/YTDLnis).
+- Napisy osadzone w kontenerze w odtwarzaczu — tylko zewnętrzne .srt/.vtt.
+- Dokładne alarmy harmonogramu — wymagałyby uprawnienia SCHEDULE_EXACT_ALARM;
+  godzina startu orientacyjna.
+- Kopia zapasowa nie obejmuje folderów/tagów/przypisań (tylko ustawienia
+  i historia).
+
+### Weryfikacja
+- Testy logiki: patrz raport (moduły: edytor, opcje pobierania, biblioteka/PIN).
+- ffmpeg na hoście: przycinanie, prędkość, MP3, kompresja, obrót/kadr,
+  głośność, konwerter MKV/FLAC/WAV/OPUS/M4A — czasy i pliki poprawne.
+  Uwaga: `-ss/-t` przed `-i`, inaczej psuje przycinanie+prędkość.
+- yt-dlp na hoście niedostępny — argumenty opcji pokryte testami jednostkowymi
+  budowania komendy; prawdziwe pobrania do weryfikacji na Galaxy A25.
+- Prawdziwe reklamy Start.io mogą początkowo nie być serwowane nowej aplikacji.

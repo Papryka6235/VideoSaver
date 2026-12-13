@@ -174,6 +174,218 @@ fun main() {
             states.values.count { it } == 1 && states[variant.alias] == true)
     }
 
+    // edytor (darmowy): walidacja i argumenty ffmpeg
+    val base = EditorSettings(durationMs = 60_000)
+    check("edytor: brak zmian", !base.hasChanges && EditorLogic.validate(base) == null)
+    check("edytor: przycięcie ok", EditorLogic.validate(base.copy(startMs = 5_000, endMs = 20_000)) == null)
+    check("edytor: za krótki fragment", EditorLogic.validate(base.copy(startMs = 5_000, endMs = 5_300)) != null)
+    check("edytor: koniec przed początkiem", EditorLogic.validate(base.copy(startMs = 20_000, endMs = 10_000)) != null)
+    check("edytor: koniec poza filmem", EditorLogic.validate(base.copy(endMs = 61_000)) != null)
+    check("edytor: zła prędkość", EditorLogic.validate(base.copy(speed = 3.0)) != null)
+    check("edytor: zła głośność", EditorLogic.validate(base.copy(volumePercent = 250)) != null)
+    check("edytor: mp3 bez dźwięku", EditorLogic.validate(base.copy(extractMp3 = true, hasAudio = false)) != null)
+
+    val trimArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(startMs = 5_000, endMs = 20_000))
+    check("ffmpeg: -ss przed -i", trimArgs.indexOf("-ss") in 0 until trimArgs.indexOf("-i") &&
+        trimArgs[trimArgs.indexOf("-ss") + 1] == "5.000")
+    check("ffmpeg: -t długość fragmentu przed -i", trimArgs[trimArgs.indexOf("-t") + 1] == "15.000" &&
+        trimArgs.indexOf("-t") < trimArgs.indexOf("-i"))
+    check("ffmpeg: kodek h264+aac", trimArgs.contains("libx264") && trimArgs.contains("aac"))
+    check("ffmpeg: wyjście na końcu", trimArgs.last() == "/out.mp4")
+    check("ffmpeg: postęp pipe", trimArgs.contains("-progress"))
+
+    val speedArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(speed = 2.0))
+    check("ffmpeg: prędkość wideo setpts", speedArgs.any { it.contains("setpts=PTS/2") })
+    check("ffmpeg: prędkość audio atempo", speedArgs.any { it.contains("atempo=2") })
+    val slowArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(speed = 0.5))
+    check("ffmpeg: spowolnienie", slowArgs.any { it.contains("atempo=0.5") && it.contains("setpts=PTS/0.5") })
+
+    val mp3Args = EditorLogic.buildArgs("/in.mp4", "/out.mp3", base.copy(extractMp3 = true))
+    check("ffmpeg: mp3 bez wideo", mp3Args.contains("-vn") && mp3Args.contains("libmp3lame") && !mp3Args.contains("libx264"))
+    check("edytor: format mp3", EditorLogic.outputFormat(base.copy(extractMp3 = true)) == "mp3")
+    check("edytor: format mp4", EditorLogic.outputFormat(base) == "mp4")
+    check("edytor: dopisek dźwięk", EditorLogic.outputSuffix(base.copy(extractMp3 = true)) == " (dźwięk)")
+    check("edytor: dopisek przycięty", EditorLogic.outputSuffix(base.copy(startMs = 1_000)) == " (przycięty)")
+    check("edytor: dopisek edytowany", EditorLogic.outputSuffix(base.copy(speed = 1.5)) == " (edytowany)")
+
+    val compArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(compressHeight = 480))
+    check("ffmpeg: kompresja scale+crf28", compArgs.any { it.contains("min(ih\\,480)") } &&
+        compArgs[compArgs.indexOf("-crf") + 1] == "28")
+    check("edytor: szacunek kompresji mniejszy",
+        EditorLogic.estimateBytes(base.copy(compressHeight = 360)) <
+        EditorLogic.estimateBytes(base.copy(compressHeight = 1080)))
+
+    check("ffmpeg: obrót 90", EditorLogic.transposeFilter(90) == "transpose=1")
+    check("ffmpeg: obrót 270", EditorLogic.transposeFilter(270) == "transpose=2")
+    check("ffmpeg: obrót 180", EditorLogic.transposeFilter(180) == "hflip,vflip")
+    check("ffmpeg: kadr 9:16", EditorLogic.cropFilter(CropRatio.R9_16)?.contains("9/16") == true)
+    check("ffmpeg: kadr oryginał brak", EditorLogic.cropFilter(CropRatio.ORIGINAL) == null)
+    val cropArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(crop = CropRatio.R1_1, rotateDeg = 90))
+    check("ffmpeg: obrót+kadr w grafie", cropArgs.any { it.contains("transpose=1") && it.contains("crop=") })
+
+    val muteArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(volumePercent = 0))
+    check("ffmpeg: wyciszenie -an", muteArgs.contains("-an") && !muteArgs.contains("aac"))
+    val volArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(volumePercent = 150))
+    check("ffmpeg: głośność 150%", volArgs.any { it.contains("volume=1.5") })
+
+    val noAudioArgs = EditorLogic.buildArgs("/in.mp4", "/out.mp4", base.copy(hasAudio = false))
+    check("ffmpeg: brak ścieżki audio", noAudioArgs.contains("-an"))
+    val audioOnlyArgs = EditorLogic.buildArgs("/in.mp3", "/out.mp3",
+        base.copy(hasVideo = false, startMs = 2_000, endMs = 10_000))
+    check("ffmpeg: samo audio do mp3", audioOnlyArgs.contains("-vn") && audioOnlyArgs.contains("libmp3lame"))
+
+    check("edytor: czas wyjściowy przy 2x", base.copy(speed = 2.0).outputMs == 30_000L)
+    check("postęp ffmpeg 50%", EditorLogic.parseProgressPercent("out_time_ms=15000000", 30_000) == 50)
+    check("postęp ffmpeg clamp", EditorLogic.parseProgressPercent("out_time_us=999000000", 30_000) == 100)
+    check("postęp ffmpeg śmieci", EditorLogic.parseProgressPercent("frame= 10", 30_000) == null)
+    check("błąd ffmpeg po polsku", EditorLogic.friendlyFfmpegError("No space left on device").contains("miejsca"))
+
+
+    // opcje pobierania v1.2.0: wiele linków, fragment, szablony, duplikaty, argumenty yt-dlp
+    check("wiele linków", DownloadLogic.extractUrls(
+        "zobacz https://youtu.be/aaa111 i https://www.tiktok.com/@x/video/123 oraz https://youtu.be/aaa111"
+    ) == listOf("https://youtu.be/aaa111", "https://www.tiktok.com/@x/video/123"))
+    check("wiele linków: jeden bez schematu", DownloadLogic.extractUrls("youtu.be/abc123") == listOf("https://youtu.be/abc123"))
+    check("wiele linków: brak", DownloadLogic.extractUrls("sam tekst").isEmpty())
+    check("czas 90", DownloadLogic.parseTimeInput("90") == 90L)
+    check("czas 1:30", DownloadLogic.parseTimeInput("1:30") == 90L)
+    check("czas 1:02:03", DownloadLogic.parseTimeInput("1:02:03") == 3723L)
+    check("czas pusty", DownloadLogic.parseTimeInput("") == null)
+    check("czas zły", DownloadLogic.parseTimeInput("1:99") == null && DownloadLogic.parseTimeInput("abc") == null)
+    check("fragment walidacja ok", DownloadLogic.validateSection(30, 120) == null)
+    check("fragment walidacja zła", DownloadLogic.validateSection(120, 30) != null)
+    check("fragment arg", DownloadLogic.sectionArg(30, 120) == "*30-120")
+    check("fragment arg otwarty", DownloadLogic.sectionArg(30, -1) == "*30-inf")
+    check("fragment arg brak", DownloadLogic.sectionArg(-1, -1) == null)
+
+    check("szablon tytuł", DownloadLogic.nameBase("title", "Film", "Autor", 3, "2026-12-13") == "Film")
+    check("szablon autor", DownloadLogic.nameBase("author-title", "Film", "Autor", 0, "") == "Autor – Film")
+    check("szablon numer", DownloadLogic.nameBase("playlist-number", "Film", null, 3, "") == "03 – Film")
+    check("szablon data", DownloadLogic.nameBase("date-title", "Film", null, 0, "2026-12-13") == "2026-12-13 – Film")
+
+    check("duplikat yt id", DownloadLogic.youtubeId("https://www.youtube.com/watch?v=abc123XYZ&list=PL1") == "abc123XYZ")
+    check("duplikat ten sam materiał", DownloadLogic.sameMaterial(
+        "https://youtu.be/abc123XYZ", "https://www.youtube.com/watch?v=abc123XYZ&list=PL9"))
+    check("duplikat inny materiał", !DownloadLogic.sameMaterial(
+        "https://youtu.be/abc123XYZ", "https://youtu.be/inny456ABC"))
+    check("duplikat klucz format", DownloadLogic.duplicateKey("https://youtu.be/abc123XYZ", "mp4", 720) !=
+        DownloadLogic.duplicateKey("https://youtu.be/abc123XYZ", "mp3", 0))
+
+    val opts = DownloadOptions(subtitles = true, subtitleLangs = "PL, en,pl",
+        sponsorBlockMode = 2, concurrentFragments = 4, rateLimitKbps = 512)
+    val args = DownloadLogic.ytDlpOptionArgs(opts, "mp4", 30, 120)
+    check("args napisy", args.contains("--write-subs") && args.contains("--write-auto-subs") &&
+        args.contains("--embed-subs") && args[args.indexOf("--sub-langs") + 1] == "pl,en")
+    check("args metadane/okładka/rozdziały", args.contains("--embed-metadata") &&
+        args.contains("--embed-thumbnail") && args.contains("--embed-chapters"))
+    check("args sponsorblock usuń", args[args.indexOf("--sponsorblock-remove") + 1].contains("sponsor"))
+    check("args fragment", args[args.indexOf("--download-sections") + 1] == "*30-120" &&
+        args.contains("--force-keyframes-at-cuts"))
+    check("args fragmenty równoległe", args[args.indexOf("--concurrent-fragments") + 1] == "4")
+    check("args limit prędkości", args[args.indexOf("--limit-rate") + 1] == "512K")
+    val markArgs = DownloadLogic.ytDlpOptionArgs(opts.copy(sponsorBlockMode = 1), "mkv")
+    check("args sponsorblock oznacz + mkv", markArgs.contains("--sponsorblock-mark") &&
+        markArgs[markArgs.indexOf("--merge-output-format") + 1] == "mkv")
+    val srtArgs = DownloadLogic.ytDlpOptionArgs(opts.copy(separateSrt = true, embedSubtitles = false), "mp4")
+    check("args osobny srt bez embed", srtArgs.contains("--write-subs") && !srtArgs.contains("--embed-subs"))
+    val flacArgs = DownloadLogic.ytDlpOptionArgs(DownloadOptions(), "flac")
+    check("args flac bez jakości", flacArgs.contains("--extract-audio") &&
+        flacArgs[flacArgs.indexOf("--audio-format") + 1] == "flac" && !flacArgs.contains("--audio-quality"))
+    val opusArgs = DownloadLogic.ytDlpOptionArgs(DownloadOptions(audioQuality = "192K"), "opus")
+    check("args opus jakość", opusArgs[opusArgs.indexOf("--audio-quality") + 1] == "192K")
+    val wavArgs = DownloadLogic.ytDlpOptionArgs(DownloadOptions(), "wav")
+    check("args wav bez okładki", !wavArgs.contains("--embed-thumbnail"))
+    check("selektor mkv", DownloadLogic.videoSelector("mkv", 720).contains("bestvideo[height<=720]+bestaudio"))
+    check("selektor mp4", DownloadLogic.videoSelector("mp4", 720).contains("ext=mp4"))
+    check("języki napisów normalizacja", DownloadLogic.subtitleLangsArg(" PL,,EN ,pl") == "pl,en")
+    check("napisy z JSON yt-dlp", Engine.parseSubtitleLangs(
+        "{\"subtitles\":{\"en\":[],\"pl\":[]},\"automatic_captions\":{\"de\":[],\"en-orig\":[]}}"
+    ) == listOf("pl", "en", "de"))
+    check("napisy z pustego JSON", Engine.parseSubtitleLangs("{}").isEmpty())
+
+
+    // biblioteka v1.2.0: tagi
+    check("tagi normalizacja", LibraryLogic.normalizeTags("Muzyka, ulubione , #Muzyka,,") ==
+        listOf("muzyka", "ulubione"))
+    check("tagi wielowyrazowe i spacje", LibraryLogic.normalizeTags(" moje   filmy ,DZIECI") ==
+        listOf("moje filmy", "dzieci"))
+    check("tagi pusty tekst", LibraryLogic.normalizeTags("  , ,").isEmpty())
+    check("tagi z listy z przecinkami", LibraryLogic.normalizeTags(listOf("A,b", "a", " C ")) ==
+        listOf("a", "b", "c"))
+    check("tagi limit liczby", LibraryLogic.normalizeTags((1..30).joinToString(",") { "t$it" }).size ==
+        LibraryLogic.MAX_TAGS)
+    check("tagi do stringa", LibraryLogic.tagsToString(listOf("Muzyka", "#Ulubione", "muzyka")) ==
+        "muzyka,ulubione")
+    check("tagi roundtrip", LibraryLogic.normalizeTags(
+        LibraryLogic.tagsToString(listOf("Żółta łódź", "muzyka"))) == listOf("żółta łódź", "muzyka"))
+    val tagged = listOf(
+        item(11, "Jeden", false, 100, now).copy(tags = listOf("muzyka", "ulubione"), folderId = 5),
+        item(12, "Dwa", false, 200, now).copy(tags = listOf("muzyka")),
+        item(13, "Trzy", true, 300, now)
+    )
+    check("filtr po tagu", LibraryLogic.filterByTag(tagged, "Muzyka").map { it.id } == listOf(11L, 12L))
+    check("filtr po tagu z #", LibraryLogic.filterByTag(tagged, "#ulubione").single().id == 11L)
+    check("filtr po pustym tagu = wszystko", LibraryLogic.filterByTag(tagged, " ").size == 3)
+    check("filtr po nieistniejącym tagu", LibraryLogic.filterByTag(tagged, "sport").isEmpty())
+    check("wszystkie tagi alfabetycznie", LibraryLogic.allTags(tagged) == listOf("muzyka", "ulubione"))
+    check("MediaItem domyślnie bez folderu i tagów",
+        item(14, "Cztery", false, 1, now).folderId == null &&
+        item(14, "Cztery", false, 1, now).tags.isEmpty())
+
+    // biblioteka v1.2.0: duplikaty
+    check("nazwa bazowa kopii", LibraryLogic.baseName("Film (2).mp4") == "film")
+    check("nazwa bazowa wielkość liter", LibraryLogic.baseName("Mój Film.MP4") == "mój film")
+    val dupItems = listOf(
+        item(21, "Film", false, 1000, now),
+        item(22, "Film", false, 1000, now).copy(fileName = "Film (2).mp4", path = "/x/Film (2).mp4"),
+        item(23, "Film", false, 2000, now).copy(fileName = "Film (3).mp4", path = "/x/Film (3).mp4"),
+        item(24, "Inny", false, 500, now).copy(sourceUrl = "https://youtu.be/abc"),
+        item(25, "Inny ponownie", false, 700, now).copy(
+            fileName = "Inny ponownie.mp4", sourceUrl = "https://youtu.be/abc"),
+        item(26, "Inny mp3", true, 300, now).copy(
+            fileName = "Inny mp3.mp3", sourceUrl = "https://youtu.be/abc"),
+        item(27, "Pusty", false, 0, now),
+        item(28, "Pusty", false, 0, now).copy(fileName = "Pusty (2).mp4", path = "/x/Pusty (2).mp4")
+    )
+    val dupGroups = LibraryLogic.groupDuplicates(dupItems)
+    check("duplikaty: dwie grupy", dupGroups.size == 2)
+    check("duplikaty: rozmiar+nazwa bazowa",
+        dupGroups.any { g -> g.map { it.id }.toSet() == setOf(21L, 22L) })
+    check("duplikaty: source_url+format, inny format osobno",
+        dupGroups.any { g -> g.map { it.id }.toSet() == setOf(24L, 25L) })
+    check("duplikaty: inny rozmiar i zerowy rozmiar bez grupy",
+        dupGroups.flatten().none { it.id in setOf(23L, 26L, 27L, 28L) })
+    check("duplikaty: pusta lista", LibraryLogic.groupDuplicates(emptyList()).isEmpty())
+    check("duplikaty: brak duplikatów", LibraryLogic.groupDuplicates(tagged).isEmpty())
+    val chained = listOf(
+        item(31, "A", false, 100, now).copy(sourceUrl = "https://youtu.be/xyz"),
+        item(32, "A", false, 100, now).copy(fileName = "A (2).mp4", path = "/x/A (2).mp4"),
+        item(33, "B", false, 999, now).copy(sourceUrl = "https://youtu.be/xyz")
+    )
+    check("duplikaty: łączenie przechodnie",
+        LibraryLogic.groupDuplicates(chained).single().map { it.id }.toSet() == setOf(31L, 32L, 33L))
+
+    // biblioteka v1.2.0: automatyczne porządkowanie
+    check("autoOrganize wył.", LibraryLogic.autoOrganizeFolderName(0, "YouTube", "mp4") == null)
+    check("autoOrganize platforma", LibraryLogic.autoOrganizeFolderName(1, "YouTube", "mp4") == "YouTube")
+    check("autoOrganize format", LibraryLogic.autoOrganizeFolderName(2, "YouTube", "mp4") == "MP4")
+    check("autoOrganize brak platformy", LibraryLogic.autoOrganizeFolderName(1, " ", "mp4") == "Inne")
+    check("autoOrganize zły tryb", LibraryLogic.autoOrganizeFolderName(7, "YouTube", "mp4") == null)
+
+    // biblioteka v1.2.0: PIN (blokada lokalna, nie szyfrowanie)
+    check("pin walidacja ok", LibraryLogic.isValidPin("1234") && LibraryLogic.isValidPin("12345678"))
+    check("pin walidacja zła", !LibraryLogic.isValidPin("123") && !LibraryLogic.isValidPin("12a4") &&
+        !LibraryLogic.isValidPin("123456789"))
+    val pinHash = LibraryLogic.hashPin("1234")
+    check("pin hash znany wektor SHA-256",
+        pinHash == "4122651957e8650db5b8b641882320fd42b8a9ed9ceac8d677fe0f764f543c82")
+    check("pin hash format hex 64", pinHash.length == 64 && pinHash.all { it in '0'..'9' || it in 'a'..'f' })
+    check("pin weryfikacja ok", LibraryLogic.verifyPin("1234", pinHash))
+    check("pin weryfikacja zły pin", !LibraryLogic.verifyPin("9999", pinHash))
+    check("pin weryfikacja pusty hash", !LibraryLogic.verifyPin("1234", ""))
+    check("pin inna sól inny hash", LibraryLogic.hashPin("1234", "inna-sol") != pinHash &&
+        LibraryLogic.verifyPin("1234", LibraryLogic.hashPin("1234", "inna-sol"), "inna-sol"))
+
     println()
     println("WYNIK: $ok OK, $fail FAIL")
     if (fail > 0) kotlin.system.exitProcess(1)

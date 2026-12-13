@@ -7,4 +7,9 @@
         <item name="android:navigationBarColor">#14141C</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="Theme.VideoSaver.Quick" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

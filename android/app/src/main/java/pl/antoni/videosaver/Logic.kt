@@ -29,11 +29,15 @@ data class MediaItem(
     val sizeBytes: Long,
     val createdAt: Long,
     val lastPositionMs: Long,
-    val isAudio: Boolean
+    val isAudio: Boolean,
+    /** Folder/kolekcja w bibliotece; null = bez folderu (v1.2.0). */
+    val folderId: Long? = null,
+    /** Tagi pliku, znormalizowane (LibraryLogic.normalizeTags), v1.2.0. */
+    val tags: List<String> = emptyList()
 )
 
 enum class LibraryFilter { ALL, VIDEO, AUDIO, RECENT }
-enum class LibrarySort { NEWEST, OLDEST, LARGEST, ALPHABETICAL }
+enum class LibrarySort { NEWEST, OLDEST, LARGEST, ALPHABETICAL, LONGEST, SMALLEST }
 
 object Logic {
     private val urlRegex = Regex("""https?://[^\s<>"']+""")
@@ -205,6 +209,8 @@ object Logic {
         LibrarySort.OLDEST -> items.sortedBy { it.createdAt }
         LibrarySort.LARGEST -> items.sortedByDescending { it.sizeBytes }
         LibrarySort.ALPHABETICAL -> items.sortedBy { it.title.lowercase(Locale.ROOT) }
+        LibrarySort.LONGEST -> items.sortedByDescending { it.durationMs }
+        LibrarySort.SMALLEST -> items.sortedBy { it.sizeBytes }
     }
 
     /** Czytelny komunikat błędu po polsku na podstawie surowego błędu yt-dlp/sieci. */

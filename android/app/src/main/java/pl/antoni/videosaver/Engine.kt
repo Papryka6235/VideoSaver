@@ -21,7 +21,8 @@ data class Preview(
     val platform: Platform,
     val heights: List<Int>,
     val sizeBytes: Long?,
-    val ext: String?
+    val ext: String?,
+    val subtitleLangs: List<String> = emptyList()
 )
 
 /** Inicjalizacja i aktualizacja silnika yt-dlp (youtubedl-android, jak w Seal). */
@@ -138,7 +139,8 @@ object Engine {
                 info.fileSizeApproximate > 0 -> info.fileSizeApproximate
                 else -> null
             },
-            ext = info.ext
+            ext = info.ext,
+            subtitleLangs = runCatching { fetchSubtitleLangs(url) }.getOrDefault(emptyList())
         )
     }
 
@@ -252,19 +254,62 @@ object Engine {
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
     }
 
-    fun buildRequest(url: String, format: String, height: Int, outputTemplate: String): YoutubeDLRequest {
+    /**
+     * Języki napisów (zwykłych i automatycznych) z metadanych yt-dlp.
+     * Blokujące — wołać poza wątkiem UI. Pusta lista, gdy brak napisów/błąd.
+     */
+    fun fetchSubtitleLangs(url: String): List<String> {
+        val request = YoutubeDLRequest(url)
+        request.addOption("--dump-single-json")
+        request.addOption("--skip-download")
+        request.addOption("--no-playlist")
+        request.addOption("--no-warnings")
+        val response = YoutubeDL.getInstance().execute(request, "subs-" + System.nanoTime())
+        return parseSubtitleLangs(response.out)
+    }
+
+    /** Parsuje klucze subtitles/automatic_captions z JSON yt-dlp (czysta logika). */
+    fun parseSubtitleLangs(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val root = com.fasterxml.jackson.databind.ObjectMapper().readTree(json)
+            val langs = linkedSetOf<String>()
+            listOf("subtitles", "automatic_captions").forEach { field ->
+                root.get(field)?.fieldNames()?.forEachRemaining { langs.add(it) }
+            }
+            // polski i angielski na górze, reszta alfabetycznie; bez wariantów typu en-orig
+            langs.filter { !it.endsWith("-orig") }
+                .sortedWith(compareBy({ when (it) { "pl" -> 0; "en" -> 1; else -> 2 } }, { it }))
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun buildRequest(
+        url: String, format: String, height: Int, outputTemplate: String,
+        options: DownloadOptions = DownloadOptions(),
+        sectionStart: Long = -1, sectionEnd: Long = -1
+    ): YoutubeDLRequest {
         val request = YoutubeDLRequest(url)
         request.addOption("--no-playlist")
         request.addOption("--no-warnings")
         request.addOption("--newline")
-        if (format == "mp3") {
+        if (DownloadLogic.isAudioFormat(format)) {
             request.addOption("-f", Logic.mp3FormatSelector())
-            request.addOption("--extract-audio")
-            request.addOption("--audio-format", "mp3")
-            request.addOption("--audio-quality", "0")
         } else {
-            request.addOption("-f", Logic.mp4FormatSelector(height))
-            request.addOption("--merge-output-format", "mp4")
+            request.addOption("-f", DownloadLogic.videoSelector(format, height))
+        }
+        // napisy, metadane, okładka, rozdziały, SponsorBlock, fragment,
+        // równoległe fragmenty i limit prędkości (DownloadLogic)
+        val optArgs = DownloadLogic.ytDlpOptionArgs(options, format, sectionStart, sectionEnd)
+        var i = 0
+        while (i < optArgs.size) {
+            val arg = optArgs[i]
+            if (arg.startsWith("--") && i + 1 < optArgs.size && !optArgs[i + 1].startsWith("--")) {
+                request.addOption(arg, optArgs[i + 1]); i += 2
+            } else {
+                request.addOption(arg); i += 1
+            }
         }
         request.addOption("-o", outputTemplate)
         return request
