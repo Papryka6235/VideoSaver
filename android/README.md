@@ -8,13 +8,16 @@ działanie użytkownika. Cała aplikacja jest **darmowa**; jedyna reklama to ma�
 Start.io w zakładkach Biblioteka i Ustawienia (po zgodzie prywatności przy pierwszym
 uruchomieniu).
 
-![VideoSaver](../assets/banner.svg)
+![Ikona VideoSaver](assets/videosaver-icon.png)
 
-## Funkcje (v1.2.0)
+## Funkcje (v1.2.1)
 
 Nawigacja dolna — 5 zakładek: **Główna / Pobieranie / Biblioteka / Narzędzia /
 Ustawienia**. Motyw ciemny (3 palety), jasny i systemowy, kolor przewodni do wyboru,
-zaokrąglone karty, ekran główny kompaktowy bez przewijania.
+zaokrąglone karty, ekran główny kompaktowy bez przewijania. Od v1.2.1: profesjonalne
+wyskakujące okienka w stylu aplikacji (gradientowy kafelek z ikoną, przyciski-pigułki,
+listy wyboru jako karty, animacja wejścia) oraz kolorowe karty narzędzi i nagłówki
+zakładek z gradientowymi ikonami.
 
 - **Pobieranie:** rozpoznawanie platformy, podgląd przed pobraniem (miniatura, tytuł,
   długość, realne rozdzielczości i rozmiary), film MP4/MKV 360p–4K (zależnie od źródła),
@@ -118,6 +121,11 @@ Aplikacja Seal była inspiracją architektury silnika; kod Seal nie był kopiowa
 
 ## Zmiany
 
+- **v1.2.1** — poprawka wyglądu po teście na Galaxy A25: wszystkie wyskakujące
+  okienka w nowym, profesjonalnym stylu aplikacji (zamiast szarych dialogów
+  Androida), kolorowe karty w zakładce Narzędzia, gradientowe nagłówki zakładek,
+  aktywna zakładka dolnej nawigacji jako gradientowa pigułka, kolorowe znaczki
+  platform. Funkcje bez zmian.
 - **v1.2.0** — „giga wersja”: 5 zakładek (Główna/Pobieranie/Biblioteka/Narzędzia/
   Ustawienia), motyw jasny/systemowy i kolor przewodni; menedżer pobierania
   (równoczesne 1–3, priorytety, pauza/wznowienie, auto-ponawianie, trwała kolejka)

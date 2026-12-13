@@ -1,7 +1,6 @@
 package pl.antoni.videosaver
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -536,7 +535,7 @@ class EditorActivity : Activity() {
             addView(progressLabel)
             addView(progressBar, lp(top = 12))
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = VsDialog.Builder(this)
             .setTitle("Zapisywanie kopii")
             .setView(box)
             .setCancelable(false)

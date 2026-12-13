@@ -284,3 +284,31 @@ bibliotek, których nie ma w APK.
 - yt-dlp na hoście niedostępny — argumenty opcji pokryte testami jednostkowymi
   budowania komendy; prawdziwe pobrania do weryfikacji na Galaxy A25.
 - Prawdziwe reklamy Start.io mogą początkowo nie być serwowane nowej aplikacji.
+
+## v1.2.1 poprawka wyglądu (2026-12-13, versionCode 5)
+
+Po zrzutach Antoniego z Galaxy A25 (dialog playlisty 158 filmów, zakładka
+Narzędzia) — wyłącznie wygląd, funkcje bez zmian:
+
+- Nowy wspólny komponent `Dialogs.kt` (`VsDialog.Builder`, API zgodne
+  z dotychczasowymi wywołaniami AlertDialog): karta zgodna z motywem
+  (ciemny/jasny/systemowy + kolor przewodni), zaokrąglenia 26 dp, gradientowy
+  kafelek z ikoną dobieraną do tematu, przyciski jako pełne pigułki jeden pod
+  drugim (główna akcja gradientem akcentu, drugorzędne z ramką, „Anuluj"
+  dyskretny), listy wyboru/pojedynczego i wielokrotnego wyboru jako karty,
+  spinner w kafelku przy dialogach ładowania (np. „Sprawdzam playlistę…"),
+  animacja wejścia (zoom + uniesienie + fade). Podmienione WSZYSTKIE dialogi:
+  playlista i wybór filmów, potwierdzenia, PIN, błędy, menu plików, zgoda
+  reklam, edytor, odtwarzacz.
+- Zakładka Narzędzia: każda karta z własnym kolorem (Edytor różowy, Konwerter
+  fioletowy, Miniatura pomarańczowa, Napisy turkusowe, Wi-Fi niebieskie, Listy
+  linków zielone) — gradientowy kafelek z ikoną, subtelny gradient tła karty,
+  przycisk w kolorze narzędzia, etykieta „ZA DARMO".
+- Nagłówki zakładek Pobieranie/Biblioteka/Narzędzia/Ustawienia z gradientowymi
+  kafelkami ikon; karty w całej aplikacji z subtelnym gradientem i cieniem;
+  dolna nawigacja: aktywna zakładka jako gradientowa pigułka z białą ikoną;
+  znaczki platform na Głównej w kolorach platform; chevrony ustawień
+  w kolorowych kółkach.
+- Weryfikacja: testy logiki 218 OK / 0 FAIL, apksigner v2+v3, ten sam
+  certyfikat co v1.0–v1.2.0, badging vc5/1.2.1. Podglądy (makiety renderowane
+  programowo, nie zrzuty z urządzenia): `assets/preview-v121/`.

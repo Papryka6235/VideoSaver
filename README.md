@@ -21,9 +21,9 @@ Instalacja krok po kroku:
 
 Aktualizacje instaluje się tak samo — nowszy plik APK nadpisuje aplikację, a biblioteka, historia i ustawienia zostają. Wymagania: Android 8.0 lub nowszy, procesor arm64 (np. Galaxy A25 5G). APK ma ok. 56 MB, bo zawiera silnik yt-dlp z Pythonem i FFmpeg.
 
-## Funkcje (v1.2.0)
+## Funkcje (v1.2.1)
 
-Nawigacja dolna — 5 zakładek: **Główna / Pobieranie / Biblioteka / Narzędzia / Ustawienia**. Motyw ciemny, jasny i systemowy, kolor przewodni do wyboru, ekran główny kompaktowy bez przewijania.
+Nawigacja dolna — 5 zakładek: **Główna / Pobieranie / Biblioteka / Narzędzia / Ustawienia**. Motyw ciemny, jasny i systemowy, kolor przewodni do wyboru, ekran główny kompaktowy bez przewijania. Od v1.2.1: profesjonalne wyskakujące okienka w stylu aplikacji (gradientowy kafelek z ikoną, przyciski-pigułki, animacja wejścia), kolorowe karty w zakładce Narzędzia, gradientowe nagłówki zakładek i aktywna zakładka dolnej nawigacji jako gradientowa pigułka.
 
 - **Pobieranie z linków** — YouTube, TikTok, Instagram, Facebook, X, Reddit, Vimeo, SoundCloud, bezpośrednie pliki i inne serwisy obsługiwane przez yt-dlp. Rozpoznawanie platformy, podgląd przed pobraniem (miniatura, tytuł, długość, prawdziwe rozdzielczości i rozmiary), film **MP4/MKV 360p–4K** zależnie od źródła, dźwięk **MP3/M4A/OPUS/FLAC/WAV** z wyborem jakości. Opcje nieobsługiwane przez źródło nie są pokazywane.
 - **Playlisty i wiele linków** — po wklejeniu linku z playlistą aplikacja pyta: **Cała playlista**, **Wybierz filmy** albo **Tylko ten film** (maks. 200 filmów). Wklejanie wielu linków naraz, pobieranie fragmentu filmu od–do, szybka karta pobierania z menu udostępniania i opcjonalne wykrywanie linku ze schowka.
@@ -38,7 +38,7 @@ Nawigacja dolna — 5 zakładek: **Główna / Pobieranie / Biblioteka / Narzędz
 - **Widget** „Wklej i pobierz” na ekran główny, **aktualizacja silnika** yt-dlp w aplikacji, ustawienia domyślnego formatu/jakości, tylko Wi-Fi, oszczędzania danych i powiadomień.
 - **Reklamy** — jedyna reklama to mały banner Start.io w zakładkach Biblioteka i Ustawienia. Bez reklam pełnoekranowych, bez odblokowywania funkcji reklamą, bez Premium.
 
-![Ekran główny](assets/ekran-glowny.svg) ![Pobieranie](assets/pobieranie.svg) ![Biblioteka](assets/biblioteka.svg) ![Narzędzia](assets/narzedzia.svg) ![Ustawienia i ikony](assets/ustawienia.svg)
+![Ekran główny](assets/ekran-glowny.svg) ![Pobieranie](assets/pobieranie.svg) ![Biblioteka](assets/biblioteka.svg) ![Dialog playlisty](assets/playlista.svg) ![Narzędzia](assets/narzedzia.svg) ![Ustawienia i ikony](assets/ustawienia.svg)
 
 *Grafiki to makiety interfejsu odtworzone z rzeczywistego układu i kolorów aplikacji.*
 

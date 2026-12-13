@@ -2,7 +2,6 @@ package pl.antoni.videosaver
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.ClipboardManager
@@ -170,7 +169,7 @@ class MainActivity : Activity() {
     private fun ghostButton(label: String, onClick: () -> Unit): TextView =
         text(label, 14f, pal.text, bold = true).apply {
             gravity = Gravity.CENTER
-            background = ripple(rounded(pal.card, 14, pal.stroke))
+            background = ripple(rounded(pal.surface, 14, pal.stroke))
             setPadding(dp(16), dp(11), dp(16), dp(11))
             isClickable = true; isFocusable = true
             setOnClickListener { onClick() }
@@ -187,8 +186,55 @@ class MainActivity : Activity() {
 
     private fun card(paddingDp: Int = 14): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(pal.card, 18, pal.stroke)
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, intArrayOf(pal.surface, pal.card)
+        ).apply {
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), pal.stroke)
+        }
+        elevation = dp(3).toFloat()
         setPadding(dp(paddingDp), dp(paddingDp), dp(paddingDp), dp(paddingDp))
+    }
+
+    /** Mieszanie kolorów: wynik = a*(1-f) + b*f (przyciemnianie akcentów kart). */
+    private fun blend(a: Int, b: Int, f: Float): Int {
+        fun ch(shift: Int): Int {
+            val ca = (a shr shift) and 0xFF
+            val cb = (b shr shift) and 0xFF
+            return (ca + (cb - ca) * f).toInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** Gradient dwóch kolorów (kafelki ikon, kolorowe karty narzędzi). */
+    private fun colorGradient(c1: Int, c2: Int, radiusDp: Int = 16): GradientDrawable =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(c1, c2)).apply {
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+
+    /** Kolorowy kafelek z ikoną (nagłówki zakładek i karty narzędzi). */
+    private fun iconTile(icon: String, c1: Int, c2: Int, sizeDp: Int = 46): TextView =
+        text(icon, if (sizeDp >= 46) 21f else 18f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = colorGradient(c1, c2, 15)
+            elevation = dp(4).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+
+    /** Nagłówek zakładki: gradientowy kafelek + duży tytuł + podtytuł. */
+    private fun tabHeader(
+        column: LinearLayout, icon: String, c1: Int, c2: Int,
+        title: String, subtitle: String
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(iconTile(icon, c1, c2))
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(text(title, 25f, pal.text, bold = true))
+        titles.addView(text(subtitle, 13f, pal.muted), lp(top = 2))
+        row.addView(titles, lpWeight(1f, left = 13))
+        column.addView(row)
     }
 
     // UWAGA: lp() daje MATCH_PARENT szerokości — tylko dla dzieci układów pionowych.
@@ -271,7 +317,7 @@ class MainActivity : Activity() {
         val url = Logic.extractUrl(text) ?: return
         if (url == lastClipboardUrl || url == Logic.normalizeUrl(linkText)) return
         lastClipboardUrl = url
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Link w schowku")
             .setMessage("Wykryto link (${Logic.detectPlatform(url).label}):\n$url\n\nPobrać go?")
             .setPositiveButton("Pobierz") { _, _ ->
@@ -380,9 +426,10 @@ class MainActivity : Activity() {
     private fun refreshNav() {
         navItems.forEachIndexed { index, item ->
             val active = index == tab
-            item.background = if (active) rounded(0x22FF2E63, 16) else null
-            (item.getChildAt(0) as TextView).setTextColor(if (active) pal.accent else pal.muted)
-            (item.getChildAt(1) as TextView).setTextColor(if (active) pal.text else pal.muted)
+            item.background = if (active) accentGradient(18) else null
+            item.elevation = if (active) dp(5).toFloat() else 0f
+            (item.getChildAt(0) as TextView).setTextColor(if (active) Color.WHITE else pal.muted)
+            (item.getChildAt(1) as TextView).setTextColor(if (active) Color.WHITE else pal.muted)
         }
     }
 
@@ -452,29 +499,23 @@ class MainActivity : Activity() {
     }
 
     private fun showAdsConsentDialog(onChosen: () -> Unit) {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(pal.card, 22, pal.stroke)
-            setPadding(dp(22), dp(20), dp(22), dp(20))
-        }
-        col.addView(text("Reklamy w VideoSaver", 20f, pal.text, bold = true))
-        col.addView(text(
-            "VideoSaver jest w całości darmowy — także edytor filmów. Jedyna reklama " +
-            "to mały banner Start.io w zakładkach Biblioteka i Ustawienia. Reklama może być " +
-            "spersonalizowana (dopasowana do Twoich zainteresowań, z użyciem " +
-            "identyfikatora reklamowego) albo niespersonalizowana. Wybór możesz " +
-            "zmienić w zakładce Ustawienia. Twoje pliki i biblioteka zawsze zostają na telefonie.",
-            14f, pal.muted), lp(top = 8))
-        lateinit var dialog: AlertDialog
-        col.addView(primaryButton("Zgadzam się na spersonalizowane") {
-            prefs.adsConsent = 1; dialog.dismiss(); onChosen()
-        }, lp(top = 16))
-        col.addView(ghostButton("Tylko niespersonalizowane") {
-            prefs.adsConsent = 0; dialog.dismiss(); onChosen()
-        }, lp(top = 10))
-        dialog = AlertDialog.Builder(this).setView(col).setCancelable(false).create()
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.show()
+        VsDialog.Builder(this)
+            .setTitle("Reklamy w VideoSaver")
+            .setMessage(
+                "VideoSaver jest w całości darmowy — także edytor filmów. Jedyna reklama " +
+                "to mały banner Start.io w zakładkach Biblioteka i Ustawienia. Reklama może być " +
+                "spersonalizowana (dopasowana do Twoich zainteresowań, z użyciem " +
+                "identyfikatora reklamowego) albo niespersonalizowana. Wybór możesz " +
+                "zmienić w zakładce Ustawienia. Twoje pliki i biblioteka zawsze zostają na telefonie."
+            )
+            .setPositiveButton("Zgadzam się na spersonalizowane") { _, _ ->
+                prefs.adsConsent = 1; onChosen()
+            }
+            .setNegativeButton("Tylko niespersonalizowane") { _, _ ->
+                prefs.adsConsent = 0; onChosen()
+            }
+            .setCancelable(false)
+            .show()
     }
 
     // ---------- ekran główny ----------
@@ -520,9 +561,19 @@ class MainActivity : Activity() {
                 background = rounded(pal.card, 999, pal.stroke)
                 setPadding(dp(5), dp(4), dp(11), dp(4))
             }
+            val (pc1, pc2) = when (p) {
+                Platform.YOUTUBE -> 0xFFFF0033.toInt() to 0xFFFF6B35.toInt()
+                Platform.TIKTOK -> 0xFF25F4EE.toInt() to 0xFFFE2C55.toInt()
+                Platform.INSTAGRAM -> 0xFFF9CE34.toInt() to 0xFFEE2A7B.toInt()
+                Platform.X -> 0xFF3A3A44.toInt() to 0xFF000000.toInt()
+                Platform.FACEBOOK -> 0xFF1877F2.toInt() to 0xFF42A5F5.toInt()
+                Platform.VIMEO -> 0xFF1AB7EA.toInt() to 0xFF2563EB.toInt()
+                Platform.DIRECT -> 0xFF16A34A.toInt() to 0xFF84CC16.toInt()
+                else -> pal.accent to pal.accent2
+            }
             val dot = text(p.badge, 10f, Color.WHITE, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = accentGradient(999)
+                background = colorGradient(pc1, pc2, 999)
                 layoutParams = LinearLayout.LayoutParams(dp(25), dp(25))
             }
             badge.addView(dot)
@@ -916,7 +967,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     previewLoading = false
                     refreshPreviewBox()
-                    AlertDialog.Builder(this)
+                    VsDialog.Builder(this)
                         .setTitle("Nie udało się pobrać podglądu")
                         .setMessage(Logic.friendlyError(e.message))
                         .setPositiveButton("OK", null)
@@ -955,7 +1006,7 @@ class MainActivity : Activity() {
 
     private fun checkPlaylist(url: String) {
         val processId = "playlist-" + UUID.randomUUID().toString()
-        val progress = AlertDialog.Builder(this)
+        val progress = VsDialog.Builder(this)
             .setTitle("Sprawdzam playlistę…")
             .setMessage("Pobieram listę filmów z playlisty. To może potrwać kilka sekund.")
             .setNegativeButton("Anuluj") { _, _ -> Engine.cancelPlaylistCheck(processId) }
@@ -978,14 +1029,14 @@ class MainActivity : Activity() {
                     progress.dismiss()
                     val msg = Logic.friendlyError(e.message)
                     if (PlaylistLogic.hasSingleVideo(url)) {
-                        AlertDialog.Builder(this)
+                        VsDialog.Builder(this)
                             .setTitle("Nie udało się sprawdzić playlisty")
                             .setMessage(msg + "\n\nMożesz pobrać tylko ten jeden film z linka.")
                             .setPositiveButton("Pobierz tylko ten film") { _, _ -> enqueueSingle(url) }
                             .setNegativeButton("Anuluj", null)
                             .show()
                     } else {
-                        AlertDialog.Builder(this)
+                        VsDialog.Builder(this)
                             .setTitle("Nie udało się sprawdzić playlisty")
                             .setMessage(msg)
                             .setPositiveButton("OK", null)
@@ -1010,7 +1061,7 @@ class MainActivity : Activity() {
                 append("pobierzę pierwsze ${PlaylistLogic.MAX_ENTRIES}. Możesz też wybrać filmy z pierwszych ${PlaylistLogic.MAX_ENTRIES}.")
             }
         }
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("To jest playlista ($countText filmów)")
             .setMessage(message)
             .setPositiveButton("Cała playlista") { _, _ -> enqueuePlaylist(url, info, info.entries) }
@@ -1025,7 +1076,7 @@ class MainActivity : Activity() {
         val checked = BooleanArray(info.entries.size) { true }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(6))
+            setPadding(0, dp(4), 0, 0)
         }
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -1034,13 +1085,14 @@ class MainActivity : Activity() {
         headerRow.addView(counter, lpWeight(1f))
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val checkBoxes = mutableListOf<CheckBox>()
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: VsDialog
         fun refreshCounter() {
             val n = checked.count { it }
             counter.text = "Zaznaczono: $n z ${info.entries.size}"
-            val btn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val btn = dialog.getButton(VsDialog.BUTTON_POSITIVE)
             btn?.text = "Pobierz zaznaczone ($n)"
             btn?.isEnabled = n > 0
+            btn?.alpha = if (n > 0) 1f else 0.45f
         }
         headerRow.addView(chip("Zaznacz wszystkie", false) {
             checked.fill(true)
@@ -1107,11 +1159,11 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply {
             addView(listBox)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(430)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(400)
             )
         }
         column.addView(scroll, lp(top = 8))
-        dialog = AlertDialog.Builder(this)
+        dialog = VsDialog.Builder(this)
             .setTitle(info.title)
             .setView(column)
             .setPositiveButton("Pobierz zaznaczone") { _, _ ->
@@ -1159,7 +1211,7 @@ class MainActivity : Activity() {
                     toast("Pominięto duplikat: ${duplicate.title}")
                     return
                 }
-                AlertDialog.Builder(this)
+                VsDialog.Builder(this)
                     .setTitle("Już pobrane")
                     .setMessage("„${duplicate.title}” jest już w Twojej bibliotece w formacie ${selectedFormat.uppercase()}. Pobrać mimo to jeszcze raz?")
                     .setPositiveButton("Pobierz mimo to") { _, _ -> enqueueSingle(url, force = true) }
@@ -1314,7 +1366,7 @@ class MainActivity : Activity() {
                         ?: throw IllegalArgumentException("Nie udało się odczytać pliku.")
                     val (values, history) = Backup.parse(json)
                     runOnUiThread {
-                        AlertDialog.Builder(this)
+                        VsDialog.Builder(this)
                             .setTitle("Przywrócić kopię zapasową?")
                             .setMessage("Ustawienia zostaną nadpisane, a historia zastąpiona wpisami z kopii (${history.size}). Pliki w bibliotece zostają bez zmian.")
                             .setPositiveButton("Przywróć") { _, _ ->
@@ -1503,8 +1555,8 @@ class MainActivity : Activity() {
 
     // ---------- zakładka Pobieranie (menedżer) ----------
     private fun buildDownloading(column: LinearLayout) {
-        column.addView(text("Pobieranie", 26f, pal.text, bold = true))
-        column.addView(text("Bieżące pobrania, kolejka, harmonogram i historia.", 13f, pal.muted), lp(top = 4))
+        tabHeader(column, "⬇", 0xFF2563EB.toInt(), 0xFF06B6D4.toInt(),
+            "Pobieranie", "Bieżące pobrania, kolejka, harmonogram i historia.")
 
         managerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(managerBox, lp(top = 10))
@@ -1739,22 +1791,52 @@ class MainActivity : Activity() {
 
     // ---------- narzędzia ----------
     private fun buildTools(column: LinearLayout) {
-        column.addView(text("Narzędzia", 26f, pal.text, bold = true))
-        column.addView(text("Wszystkie narzędzia są darmowe i działają na telefonie.", 13f, pal.muted), lp(top = 4))
+        tabHeader(column, "⚒", pal.accent, pal.accent2,
+            "Narzędzia", "Wszystkie narzędzia są darmowe i działają na telefonie.")
 
-        fun toolCard(title: String, desc: String, button: String, action: () -> Unit) {
-            val c = card()
-            c.addView(text(title, 17f, pal.text, bold = true))
-            c.addView(text(desc, 13f, pal.muted), lp(top = 4))
-            c.addView(ghostButton(button) { action() }, lp(top = 12))
+        fun toolCard(
+            icon: String, c1: Int, c2: Int, title: String, desc: String,
+            button: String, action: () -> Unit
+        ) {
+            val c = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                // subtelny kolorowy gradient karty w kolorze narzędzia
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(blend(c1, pal.card, 0.78f), pal.card)
+                ).apply {
+                    cornerRadius = dp(22).toFloat()
+                    setStroke(dp(1), blend(c1, pal.stroke, 0.45f))
+                }
+                elevation = dp(3).toFloat()
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(iconTile(icon, c1, c2, 48))
+            val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            titles.addView(text(title, 18f, pal.text, bold = true))
+            titles.addView(text("ZA DARMO", 10.5f, c1, bold = true), lp(top = 2))
+            head.addView(titles, lpWeight(1f, left = 13))
+            c.addView(head)
+            c.addView(text(desc, 13.5f, pal.muted), lp(top = 11))
+            c.addView(text(button, 15f, Color.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = ripple(colorGradient(c1, c2, 999))
+                elevation = dp(4).toFloat()
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                isClickable = true; isFocusable = true
+                setOnClickListener { action() }
+            }, lp(top = 13))
             column.addView(c, lp(top = 14))
         }
-        toolCard("Edytor filmów",
+        toolCard("✂", 0xFFFF2E63.toInt(), 0xFFFF6B35.toInt(), "Edytor filmów",
             "Przycinanie z podglądem fragmentu, prędkość, kompresja, obrót i kadrowanie, głośność. Zapisuje kopię, oryginał zostaje.",
             "Wybierz plik do edycji") { pickLibraryItem("Edytor — wybierz plik") { item ->
                 startActivity(Intent(this, EditorActivity::class.java).putExtra("item_id", item.id))
             } }
-        toolCard("Konwerter",
+        toolCard("⇄", 0xFF8B5CF6.toInt(), 0xFF6366F1.toInt(), "Konwerter",
             "Zamiana formatu: MP4, MKV, MP3, M4A, OPUS, FLAC, WAV — z parametrami jakości w edytorze.",
             "Wybierz plik do konwersji") { pickLibraryItem("Konwerter — wybierz plik") { item ->
                 val formats = listOf("mp4", "mkv", "mp3", "m4a", "opus", "flac", "wav")
@@ -1765,12 +1847,12 @@ class MainActivity : Activity() {
                         .putExtra("preset_format", formats[i]))
                 }
             } }
-        toolCard("Miniatura z klatki",
+        toolCard("🖼", 0xFFF97316.toInt(), 0xFFFACC15.toInt(), "Miniatura z klatki",
             "Wybierz klatkę filmu i zapisz ją jako obraz w galerii (album VideoSaver).",
             "Wybierz film") { pickLibraryItem("Miniatura — wybierz film", videoOnly = true) { item ->
                 showThumbnailTool(item)
             } }
-        toolCard("Napisy",
+        toolCard("CC", 0xFF00C2A8.toInt(), 0xFF38BDF8.toInt(), "Napisy",
             "Pobierz napisy dla filmu z biblioteki (wg ustawień języków), zaimportuj plik SRT/VTT albo wyeksportuj istniejące napisy.",
             "Wybierz film") { pickLibraryItem("Napisy — wybierz film", videoOnly = true) { item ->
                 showSubtitlesTool(item)
@@ -1778,12 +1860,18 @@ class MainActivity : Activity() {
 
         // udostępnianie przez Wi-Fi
         val wifi = card()
-        wifi.addView(text("Udostępnianie przez Wi-Fi", 17f, pal.text, bold = true))
+        val wifiHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        wifiHead.addView(iconTile("📡", 0xFF2563EB.toInt(), 0xFF06B6D4.toInt(), 48))
+        wifiHead.addView(text("Udostępnianie przez Wi-Fi", 18f, pal.text, bold = true),
+            lpWeight(1f, left = 13))
+        wifi.addView(wifiHead)
         wifi.addView(text(
             "Lokalny serwer w Twojej sieci domowej: inne urządzenie w tej samej sieci Wi-Fi " +
             "może pobrać pliki z biblioteki przez link z kodem. Działa tylko po włączeniu, " +
             "nic nie wychodzi do internetu.",
-            13f, pal.muted), lp(top = 4))
+            13.5f, pal.muted), lp(top = 11))
         val wifiStatus = text(
             if (WifiShare.isRunning) "Włączone: ${WifiShare.shareUrl() ?: ""}" else "Wyłączone.",
             13f, pal.accent)
@@ -1816,9 +1904,14 @@ class MainActivity : Activity() {
 
         // listy linków
         val links = card()
-        links.addView(text("Listy linków", 17f, pal.text, bold = true))
+        val linksHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        linksHead.addView(iconTile("🔗", 0xFF16A34A.toInt(), 0xFF84CC16.toInt(), 48))
+        linksHead.addView(text("Listy linków", 18f, pal.text, bold = true), lpWeight(1f, left = 13))
+        links.addView(linksHead)
         links.addView(text("Importuj plik tekstowy z linkami (jeden w linii) do kolejki albo wyeksportuj linki z historii.",
-            13f, pal.muted), lp(top = 4))
+            13.5f, pal.muted), lp(top = 11))
         links.addView(ghostButton("Importuj listę linków") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "text/*"
@@ -1843,7 +1936,7 @@ class MainActivity : Activity() {
             toast("Biblioteka jest pusta — pobierz najpierw film.")
             return
         }
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle(title)
             .setItems(items.map { it.title }.toTypedArray()) { _, which -> onPick(items[which]) }
             .setNegativeButton("Anuluj", null)
@@ -1892,7 +1985,7 @@ class MainActivity : Activity() {
             addView(label, lp(top = 4))
         }
         loadFrame()
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Miniatura: ${item.title}")
             .setView(box)
             .setPositiveButton("Zapisz obraz w galerii") { _, _ ->
@@ -1953,7 +2046,7 @@ class MainActivity : Activity() {
         if (!item.sourceUrl.isNullOrBlank()) options.add("Pobierz napisy z platformy")
         options.add("Importuj plik SRT/VTT")
         if (existing.isNotEmpty()) options.add("Udostępnij/eksportuj napisy (${existing.size})")
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Napisy: ${item.title}")
             .setMessage(if (existing.isEmpty()) "Brak pliku napisów przy tym filmie."
                         else "Pliki napisów: " + existing.joinToString(", ") { it.name })
@@ -2015,7 +2108,8 @@ class MainActivity : Activity() {
 
     // ---------- biblioteka ----------
     private fun buildLibrary(column: LinearLayout) {
-        column.addView(text("Biblioteka", 26f, pal.text, bold = true))
+        tabHeader(column, "▦", 0xFF8B5CF6.toInt(), 0xFFEC4899.toInt(),
+            "Biblioteka", "Twoje filmy i muzyka — tylko w aplikacji, poza galerią.")
         val items = store.allMedia()
         val total = items.sumOf { it.sizeBytes }
         column.addView(
@@ -2117,7 +2211,7 @@ class MainActivity : Activity() {
     private fun chooseSort() {
         val labels = arrayOf("Najnowsze", "Najstarsze", "Największe pliki", "Najmniejsze pliki", "Najdłuższe", "Alfabetycznie (nazwa)")
         val values = arrayOf(LibrarySort.NEWEST, LibrarySort.OLDEST, LibrarySort.LARGEST, LibrarySort.SMALLEST, LibrarySort.LONGEST, LibrarySort.ALPHABETICAL)
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Sortowanie")
             .setItems(labels) { _, which -> sort = values[which]; renderTab(2) }
             .show()
@@ -2312,7 +2406,7 @@ class MainActivity : Activity() {
 
     private fun showItemMenu(item: MediaItem) {
         val labels = arrayOf("Odtwórz", "Edytuj", "Zapisz w galerii", "Udostępnij", "Przenieś do folderu", "Tagi", "Zmień nazwę", "Szczegóły", "Usuń")
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle(item.title)
             .setItems(labels) { _, which ->
                 when (which) {
@@ -2337,7 +2431,7 @@ class MainActivity : Activity() {
             hint = "Nazwa folderu (np. Muzyka, Filmy z wakacji)"
             setTextColor(pal.text); setHintTextColor(pal.muted)
         }
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Nowy folder / kolekcja")
             .setView(input)
             .setPositiveButton("Utwórz") { _, _ ->
@@ -2363,7 +2457,7 @@ class MainActivity : Activity() {
             "Usuń folder (pliki zostają)",
             "Usuń folder z plikami"
         )
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("📁 ${folder.name}")
             .setItems(labels) { _, which ->
                 when (which) {
@@ -2372,7 +2466,7 @@ class MainActivity : Activity() {
                             setText(folder.name); setSelection(text.length)
                             setTextColor(pal.text); setHintTextColor(pal.muted)
                         }
-                        AlertDialog.Builder(this)
+                        VsDialog.Builder(this)
                             .setTitle("Zmień nazwę folderu")
                             .setView(input)
                             .setPositiveButton("Zapisz") { _, _ ->
@@ -2403,7 +2497,7 @@ class MainActivity : Activity() {
                             selectedFolderId = -2L; renderTab(2)
                         }
                     }
-                    3 -> AlertDialog.Builder(this)
+                    3 -> VsDialog.Builder(this)
                         .setTitle("Usunąć folder z plikami?")
                         .setMessage("Wszystkie pliki z folderu „${folder.name}” zostaną trwale usunięte z biblioteki.")
                         .setPositiveButton("Usuń wszystko") { _, _ ->
@@ -2424,7 +2518,7 @@ class MainActivity : Activity() {
     private fun moveItemToFolder(item: MediaItem) {
         val folders = store.allFolders().filter { !it.hidden || hiddenUnlocked }
         val labels = listOf("Bez folderu") + folders.map { "📁 " + it.name } + listOf("+ Nowy folder…")
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Przenieś: ${item.title}")
             .setItems(labels.toTypedArray()) { _, which ->
                 when {
@@ -2451,7 +2545,7 @@ class MainActivity : Activity() {
             hint = "tagi po przecinku, np. muzyka, wakacje"
             setTextColor(pal.text); setHintTextColor(pal.muted)
         }
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Tagi: ${item.title}")
             .setView(input)
             .setPositiveButton("Zapisz") { _, _ ->
@@ -2477,13 +2571,13 @@ class MainActivity : Activity() {
                     "${group.first().title} — ${group.size} kopie, " +
                         Logic.formatSize(group.sumOf { it.sizeBytes })
                 }
-                AlertDialog.Builder(this)
+                VsDialog.Builder(this)
                     .setTitle("Identyczne pliki (${groups.size} grup)")
                     .setItems(labels.toTypedArray()) { _, which ->
                         val group = groups[which]
                         val keep = group.maxByOrNull { it.createdAt } ?: group.first()
                         val extras = group.filter { it.id != keep.id }
-                        AlertDialog.Builder(this)
+                        VsDialog.Builder(this)
                             .setTitle(keep.title)
                             .setMessage("Znaleziono ${group.size} kopii. Zostawić najnowszą i usunąć pozostałe (${extras.size})?")
                             .setPositiveButton("Usuń duplikaty") { _, _ ->
@@ -2526,7 +2620,7 @@ class MainActivity : Activity() {
             if (item.tags.isNotEmpty()) append("Tagi: " + item.tags.joinToString(", ") { "#$it" } + "\n")
             append("\nPlik jest w prywatnym folderze aplikacji i nie widnieje w galerii, dopóki go nie wyeksportujesz.")
         }
-        AlertDialog.Builder(this).setTitle(item.title).setMessage(msg).setPositiveButton("OK", null).show()
+        VsDialog.Builder(this).setTitle(item.title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun renameItem(item: MediaItem) {
@@ -2535,7 +2629,7 @@ class MainActivity : Activity() {
             setTextColor(pal.text); setHintTextColor(pal.muted)
             hint = "Nowa nazwa"
         }
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Zmień nazwę")
             .setView(input)
             .setPositiveButton("Zapisz") { _, _ ->
@@ -2554,7 +2648,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDelete(items: List<MediaItem>) {
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle(if (items.size == 1) "Usunąć plik?" else "Usunąć ${items.size} plików?")
             .setMessage("Plik zniknie z prywatnej biblioteki VideoSaver. Kopie wcześniej wyeksportowane do galerii pozostaną.")
             .setPositiveButton("Usuń") { _, _ ->
@@ -2661,8 +2755,8 @@ class MainActivity : Activity() {
 
     // ---------- zakładka Ustawienia ----------
     private fun buildMore(column: LinearLayout) {
-        column.addView(text("Ustawienia", 26f, pal.text, bold = true))
-        column.addView(text("Wygląd, pobieranie, prywatność i informacje o aplikacji.", 13f, pal.muted), lp(top = 4))
+        tabHeader(column, "⚙", 0xFFF97316.toInt(), 0xFFFACC15.toInt(),
+            "Ustawienia", "Wygląd, pobieranie, prywatność i informacje o aplikacji.")
 
         val settings = card()
         settings.addView(text("Ustawienia", 17f, pal.text, bold = true))
@@ -2708,7 +2802,7 @@ class MainActivity : Activity() {
             "Lokalizacja zapisywania",
             "Prywatny folder aplikacji (niewidoczny w galerii). Eksport do galerii: album VideoSaver, tylko na Twoje żądanie."
         ) {
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Lokalizacja zapisywania")
                 .setMessage("Wszystkie pobrania zapisują się w prywatnym folderze VideoSaver na telefonie. Inne aplikacje ani galeria ich nie widzą.\n\nAby plik pojawił się w galerii, użyj opcji „Zapisz w galerii” przy pliku albo zaznacz kilka plików w zakładce Pobrane. Eksport trafia do albumu VideoSaver (Movies/VideoSaver dla filmów, Music/VideoSaver dla muzyki).")
                 .setPositiveButton("OK", null).show()
@@ -2836,7 +2930,7 @@ class MainActivity : Activity() {
                     hint = "np. pl,en"
                     setTextColor(pal.text); setHintTextColor(pal.muted)
                 }
-                AlertDialog.Builder(this)
+                VsDialog.Builder(this)
                     .setTitle("Języki napisów")
                     .setMessage("Kody języków po przecinku, np. pl,en,de. Dostępne języki dla konkretnego filmu zobaczysz w „Więcej opcji” po sprawdzeniu linku.")
                     .setView(input)
@@ -2884,7 +2978,7 @@ class MainActivity : Activity() {
                 val ids = DownloadLogic.SPONSOR_CATEGORIES.keys.toList()
                 val labels = DownloadLogic.SPONSOR_CATEGORIES.values.toTypedArray()
                 val checked = BooleanArray(ids.size) { ids[it] in prefs.sponsorCategories }
-                AlertDialog.Builder(this)
+                VsDialog.Builder(this)
                     .setTitle("Kategorie SponsorBlock")
                     .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
                     .setPositiveButton("Zapisz") { _, _ ->
@@ -2943,7 +3037,7 @@ class MainActivity : Activity() {
             io.execute { store.clearFailedHistory(); runOnUiThread { toast("Wyczyszczono nieudane pobrania."); renderTab(4) } }
         }, lp(top = 12))
         storage.addView(ghostButton("Usuń wszystkie pliki z biblioteki") {
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Usunąć całą bibliotekę?")
                 .setMessage("Wszystkie pliki z prywatnej biblioteki zostaną trwale usunięte. Kopie w galerii pozostaną.")
                 .setPositiveButton("Usuń wszystko") { _, _ ->
@@ -2982,7 +3076,7 @@ class MainActivity : Activity() {
             })
         }
         privacyCard.addView(ghostButton("Usuń historię pobierania") {
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Usunąć historię?")
                 .setMessage("Cała historia pobierania zostanie usunięta. Pliki w bibliotece zostają.")
                 .setPositiveButton("Usuń") { _, _ ->
@@ -3021,7 +3115,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseFromList(title: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle(title)
             .setSingleChoiceItems(labels.toTypedArray(), selected.coerceAtLeast(0)) { dialog, which ->
                 dialog.dismiss()
@@ -3044,7 +3138,11 @@ class MainActivity : Activity() {
         info.addView(text(title, 15f, pal.text, bold = true))
         info.addView(text(subtitle, 13f, pal.muted), lp(top = 2))
         row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(text("›", 22f, pal.muted, bold = true))
+        row.addView(text("›", 18f, pal.accent, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(blend(pal.accent, pal.card, 0.82f), 999)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+        })
         return row
     }
 
@@ -3122,7 +3220,7 @@ class MainActivity : Activity() {
             }
             prefs.iconVariant = variant.id
             renderTab(4)
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Ikona zmieniona: ${variant.label}")
                 .setMessage(
                     "Ikona VideoSaver zmieni się na ekranie głównym telefonu. " +
@@ -3139,7 +3237,7 @@ class MainActivity : Activity() {
     private fun chooseDefaultQuality() {
         val heights = listOf(0, 2160, 1440, 1080, 720, 480, 360, 240)
         val labels = heights.map { qualityLabel(it) }.toTypedArray()
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Domyślna jakość wideo")
             .setItems(labels) { _, which ->
                 prefs.defaultQuality = heights[which]
@@ -3149,7 +3247,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseDefaultFormat() {
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Domyślny format")
             .setItems(arrayOf("MP4 — film", "MP3 — tylko dźwięk")) { _, which ->
                 prefs.defaultFormat = if (which == 1) "mp3" else "mp4"
@@ -3159,7 +3257,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseTheme() {
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Motyw")
             .setItems(PALETTES.map { it.name }.toTypedArray()) { _, which ->
                 prefs.theme = which
@@ -3173,7 +3271,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this)
         val tv = text(body, 14f, pal.text).apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
         scroll.addView(tv)
-        AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("OK", null).show()
+        VsDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("OK", null).show()
     }
 
 
@@ -3261,10 +3359,10 @@ class MainActivity : Activity() {
         val input = pinInput()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(4))
+            setPadding(0, dp(6), 0, 0)
             addView(input)
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = VsDialog.Builder(this)
             .setTitle(title)
             .setMessage("Wpisz PIN aplikacji.")
             .setView(box)
@@ -3284,10 +3382,10 @@ class MainActivity : Activity() {
             val input = pinInput()
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(20), dp(14), dp(20), dp(4))
+                setPadding(0, dp(6), 0, 0)
                 addView(input)
             }
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Ustaw PIN")
                 .setMessage("PIN (4–8 cyfr) będzie wymagany przy otwarciu aplikacji i do pokazania ukrytych folderów. Zapamiętaj go — bez PIN-u nie otworzysz aplikacji (pomaga odinstalowanie, ale usuwa bibliotekę).")
                 .setView(box)
@@ -3305,7 +3403,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Anuluj", null)
                 .show()
         } else {
-            AlertDialog.Builder(this)
+            VsDialog.Builder(this)
                 .setTitle("Blokada PIN")
                 .setItems(arrayOf("Zmień PIN", "Wyłącz PIN")) { _, which ->
                     verifyPinDialog("Potwierdź PIN") {

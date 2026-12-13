@@ -1,7 +1,6 @@
 package pl.antoni.videosaver
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -636,7 +635,7 @@ class PlayerActivity : Activity() {
         val current = if (isAudioMode) AudioPlayerState.speed else videoSpeed
         val labels = AudioPlayerService.SPEEDS.map { speedLabel(it) }.toTypedArray()
         val checked = AudioPlayerService.SPEEDS.indexOfFirst { it == current }.coerceAtLeast(0)
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Prędkość odtwarzania")
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 val speed = AudioPlayerService.SPEEDS[which]
@@ -653,7 +652,7 @@ class PlayerActivity : Activity() {
         val labels = queue.mapIndexed { i, media ->
             (if (i == queueIndex) "▶ " else "") + media.title
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        VsDialog.Builder(this)
             .setTitle("Kolejka (${queueIndex + 1} z ${queue.size})")
             .setItems(labels) { _, which ->
                 if (which != queueIndex) {
