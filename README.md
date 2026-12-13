@@ -1,5 +1,7 @@
 # VideoSaver
 
+![VideoSaver](assets/banner.svg)
+
 VideoSaver to aplikacja na Androida do pobierania filmów i muzyki z linków (m.in. YouTube, TikTok, Instagram) do **prywatnej biblioteki w aplikacji**. Pobrane pliki nie trafiają do galerii telefonu — do galerii eksportujesz je dopiero wtedy, gdy sam tak zdecydujesz.
 
 ## ⬇️ Jak pobrać aplikację
@@ -19,14 +21,22 @@ Aktualizacje instaluje się tak samo — nowszy plik APK nadpisuje aplikację, a
 
 ## Funkcje
 
-- **Pobieranie z linków** — YouTube i ponad 1700 serwisów obsługiwanych przez yt-dlp (m.in. TikTok, Instagram, X), rozpoznawanie platformy i podgląd przed pobraniem.
-- **Playlisty** — po wklejeniu linku z playlistą aplikacja pyta: cała playlista, wybrane filmy z listy albo tylko ten jeden film. Filmy pobierają się po kolei do biblioteki (maks. 200 z jednej playlisty).
-- **MP4 / MP3 i jakość** — wybór formatu i rozdzielczości, ekstrakcja dźwięku do MP3.
-- **Prywatna biblioteka** — pobrane pliki siedzą wyłącznie w prywatnym folderze aplikacji, poza galerią. Eksport do galerii pojedynczo i wsadowo tylko na wyraźne działanie użytkownika.
-- **Odtwarzacz w aplikacji** — pełny ekran, przewijanie, zapamiętywanie pozycji.
-- **Kolejka pobierania** — postęp, prędkość, czas do końca, anulowanie, powiadomienia, praca w tle.
-- **Ikona aplikacji do wyboru** — 8 kolorów tego samego designu (oryginalna, czarna, różowa, biała, niebieska, fioletowa, zielona, złota) w zakładce Więcej.
-- Import plików z telefonu, wyszukiwarka i filtry biblioteki, sortowanie, historia pobrań, motywy, tryb tylko Wi-Fi.
+- **Pobieranie z linków** — YouTube, TikTok, Instagram, X, Facebook, Vimeo, SoundCloud, bezpośrednie pliki i inne serwisy obsługiwane przez yt-dlp (ponad 1700). Wklejanie linku ze schowka jednym dotknięciem, automatyczne rozpoznawanie platformy, udostępnianie linku z innej aplikacji prosto do VideoSaver.
+- **Podgląd przed pobraniem** — miniatura, tytuł, czas trwania i prawdziwe dostępne jakości filmu.
+- **MP4 / MP3 i wybór jakości** — od 240p do najlepszej dostępnej, ekstrakcja dźwięku do MP3 przez FFmpeg.
+- **Playlisty** — po wklejeniu linku z playlistą aplikacja pyta: **Cała playlista**, **Wybierz filmy** (lista z checkboxami) albo **Tylko ten film**. Filmy pobierają się po kolei do biblioteki, maks. 200 z jednej playlisty, błąd jednego filmu nie zatrzymuje reszty, na końcu jedno podsumowanie.
+- **Prywatna biblioteka** — pobrane pliki siedzą wyłącznie w prywatnym folderze aplikacji, **poza galerią telefonu**. Miniatury, nazwa, data, czas, rozmiar i format każdego pliku.
+- **Eksport do galerii** — pojedynczo i wsadowo, tylko na wyraźne działanie użytkownika (album VideoSaver). Do tego udostępnianie, zmiana nazwy i usuwanie plików.
+- **Odtwarzacz w aplikacji** — pełny ekran, pauza/play, przewijanie, zapamiętywanie pozycji i wznawianie odtwarzania.
+- **Kolejka pobierania** — kilka plików po kolei, postęp w procentach, prędkość, czas do końca, anulowanie, powiadomienia i praca w tle.
+- **Import pliku z telefonu** — dodaj własny film lub muzykę do prywatnej biblioteki.
+- **Wyszukiwarka, filtry i sortowanie** — Wszystkie / Filmy / Muzyka / Ostatnio pobrane; sortowanie po dacie, rozmiarze i alfabetycznie; zaznaczanie wielu plików.
+- **Ikona aplikacji do wyboru** — 8 kolorów tego samego designu: oryginalna, czarna, różowa, biała, niebieska, fioletowa, zielona i złota (zakładka Więcej → Ikona aplikacji).
+- **Motywy kolorystyczne** — różowo-czerwony, fioletowy i turkusowy.
+- **Ustawienia** — domyślny format i jakość, pobieranie tylko przez Wi-Fi, oszczędzanie danych, powiadomienia, zarządzanie pamięcią (zajęte/wolne miejsce, czyszczenie nieudanych pobrań).
+- **Historia pobrań** i **aktualizacja silnika** yt-dlp w aplikacji, gdy platforma coś zmieni.
+
+![Ekran główny](assets/ekran-glowny.svg) ![Biblioteka Pobrane](assets/biblioteka.svg) ![Wybór playlisty](assets/playlista.svg) ![Kolory ikony](assets/ikony.svg)
 
 ## Ważne
 
