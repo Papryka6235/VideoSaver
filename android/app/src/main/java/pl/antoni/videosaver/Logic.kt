@@ -147,13 +147,36 @@ object Logic {
         return if (m < 60) "pozostało ok. $m min $s s" else "pozostało ok. ${m / 60} h ${m % 60} min"
     }
 
-    /** Selektor formatu yt-dlp dla MP4 o maksymalnej wysokości [height] (0 = najlepsza). */
-    fun mp4FormatSelector(height: Int): String {
-        return if (height <= 0) {
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
-        } else {
-            "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/best[height<=$height][ext=mp4]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
+    /**
+     * Selektor formatu yt-dlp dla MP4 o maksymalnej wysokości [height] (0 = najlepsza).
+     *
+     * [preferCompat] (domyślnie włączone, v1.2.2): najpierw H.264 (avc1) + AAC
+     * (mp4a), które odtwarza praktycznie każdy telefon. Sam filtr [ext=mp4] nie
+     * wystarcza — YouTube serwuje też AV1/VP9 w kontenerze MP4, a np. Galaxy A25
+     * nie ma sprzętowego dekodera AV1: dźwięk gra, obraz jest czarny. H.264 na
+     * YouTube zwykle kończy się na 1080p, więc przy 1440p/4K zgodny selektor
+     * świadomie schodzi do najlepszego avc1 zamiast brać VP9/AV1; dopiero gdy
+     * źródło w ogóle nie ma avc1, fallback bierze dowolny format (odtwarzacz
+     * pokaże wtedy dialog z konwersją). Wyłączona zgodność = stara kolejność
+     * (najlepsza jakość bez względu na kodek).
+     */
+    fun mp4FormatSelector(height: Int, preferCompat: Boolean = true): String {
+        if (!preferCompat) {
+            return if (height <= 0) {
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+            } else {
+                "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/best[height<=$height][ext=mp4]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
+            }
         }
+        val h = if (height > 0) "[height<=$height]" else ""
+        return "bv*$h[vcodec^=avc1]+ba[acodec^=mp4a]" +
+            "/bv*$h[vcodec^=avc1]+ba" +
+            "/b$h[vcodec^=avc1]" +
+            "/bv*[vcodec^=avc1]+ba[acodec^=mp4a]" +
+            "/bv*[vcodec^=avc1]+ba" +
+            "/bv*$h[ext=mp4]+ba[ext=m4a]" +
+            "/b$h[ext=mp4]" +
+            "/bv*$h+ba/b$h/b"
     }
 
     fun mp3FormatSelector(): String = "bestaudio/best"

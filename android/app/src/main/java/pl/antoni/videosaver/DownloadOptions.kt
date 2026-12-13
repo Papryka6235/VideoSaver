@@ -21,7 +21,13 @@ data class DownloadOptions(
     val concurrentFragments: Int = 4,
     val rateLimitKbps: Int = 0, // 0 = bez limitu
     val skipDuplicates: Boolean = true,
-    val incognito: Boolean = false
+    val incognito: Boolean = false,
+    /**
+     * Preferuj kodeki zgodne z odtwarzaczem telefonu (H.264 avc1 + AAC mp4a)
+     * zamiast najlepszej jakości w VP9/AV1 (czarny ekran na części telefonów).
+     * Domyślnie włączone (v1.2.2); wyłączenie = świadomy wybór jakości.
+     */
+    val preferCompatCodecs: Boolean = true
 )
 
 object DownloadLogic {
@@ -214,10 +220,42 @@ object DownloadLogic {
         return args
     }
 
-    /** Selektor formatu wideo zależny od kontenera. */
-    fun videoSelector(container: String, height: Int): String =
+    /**
+     * Selektor formatu wideo zależny od kontenera. Przy [preferCompat]
+     * (domyślnie) także MKV preferuje H.264 + AAC, żeby plik odtwarzał się
+     * na telefonie; bez zgodności MKV bierze najlepszą jakość w dowolnym
+     * kodeku (VP9/AV1/Opus).
+     */
+    fun videoSelector(container: String, height: Int, preferCompat: Boolean = true): String =
         if (container.lowercase(Locale.ROOT) == "mkv") {
-            if (height <= 0) "bestvideo+bestaudio/best"
-            else "bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
-        } else Logic.mp4FormatSelector(height)
+            if (!preferCompat) {
+                if (height <= 0) "bestvideo+bestaudio/best"
+                else "bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
+            } else {
+                val h = if (height > 0) "[height<=$height]" else ""
+                "bv*$h[vcodec^=avc1]+ba[acodec^=mp4a]" +
+                    "/bv*$h[vcodec^=avc1]+ba" +
+                    "/b$h[vcodec^=avc1]" +
+                    "/bv*[vcodec^=avc1]+ba[acodec^=mp4a]" +
+                    "/bv*[vcodec^=avc1]+ba" +
+                    "/bv*$h+ba/b$h/b"
+            }
+        } else Logic.mp4FormatSelector(height, preferCompat)
+
+    /**
+     * Uczciwa informacja przy wyborze jakości powyżej 1080p (null = nie
+     * pokazywać). YouTube zwykle nie ma H.264 powyżej 1080p — tam jest
+     * VP9/AV1, którego część telefonów nie odtwarza.
+     */
+    fun highQualityCodecNote(height: Int, preferCompat: Boolean): String? = when {
+        height in 1..1080 -> null
+        preferCompat ->
+            "Powyżej 1080p YouTube zwykle daje VP9/AV1, których telefon może nie " +
+                "odtworzyć (czarny ekran). Przy włączonej zgodności odtwarzania " +
+                "pobierze się najlepszy zgodny format, zwykle 1080p H.264."
+        else ->
+            "Uwaga: powyżej 1080p YouTube zwykle daje VP9/AV1 — na części " +
+                "telefonów taki plik ma czarny ekran (sam dźwięk). Zgodność " +
+                "odtwarzania włączysz w Ustawieniach → Pobieranie."
+    }
 }

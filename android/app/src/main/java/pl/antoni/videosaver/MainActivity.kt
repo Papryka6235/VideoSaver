@@ -761,6 +761,12 @@ class MainActivity : Activity() {
         }
         scroll.addView(row)
         box.addView(scroll)
+        // uczciwa informacja o kodekach powyżej 1080p (v1.2.2)
+        if (!DownloadLogic.isAudioFormat(selectedFormat)) {
+            DownloadLogic.highQualityCodecNote(selectedHeight, prefs.preferCompatCodecs)?.let { note ->
+                box.addView(text(note, 12f, pal.accent), lp(top = 6))
+            }
+        }
     }
 
 
@@ -2405,21 +2411,31 @@ class MainActivity : Activity() {
     }
 
     private fun showItemMenu(item: MediaItem) {
-        val labels = arrayOf("Odtwórz", "Edytuj", "Zapisz w galerii", "Udostępnij", "Przenieś do folderu", "Tagi", "Zmień nazwę", "Szczegóły", "Usuń")
+        val labels = mutableListOf(
+            "Odtwórz", "Edytuj", "Zapisz w galerii", "Udostępnij",
+            "Przenieś do folderu", "Tagi", "Zmień nazwę", "Szczegóły"
+        )
+        // konwersja zgodności dla filmów (np. AV1 z czarnym ekranem, v1.2.2)
+        if (!item.isAudio) labels.add("Konwertuj do MP4 (H.264)")
+        labels.add("Usuń")
         VsDialog.Builder(this)
             .setTitle(item.title)
-            .setItems(labels) { _, which ->
-                when (which) {
-                    0 -> playItem(item)
-                    1 -> startActivity(Intent(this, EditorActivity::class.java)
+            .setItems(labels.toTypedArray()) { _, which ->
+                when (labels[which]) {
+                    "Odtwórz" -> playItem(item)
+                    "Edytuj" -> startActivity(Intent(this, EditorActivity::class.java)
                         .putExtra("item_id", item.id))
-                    2 -> exportItems(listOf(item))
-                    3 -> shareItem(item)
-                    4 -> moveItemToFolder(item)
-                    5 -> editItemTags(item)
-                    6 -> renameItem(item)
-                    7 -> showDetails(item)
-                    8 -> confirmDelete(listOf(item))
+                    "Zapisz w galerii" -> exportItems(listOf(item))
+                    "Udostępnij" -> shareItem(item)
+                    "Przenieś do folderu" -> moveItemToFolder(item)
+                    "Tagi" -> editItemTags(item)
+                    "Zmień nazwę" -> renameItem(item)
+                    "Szczegóły" -> showDetails(item)
+                    "Konwertuj do MP4 (H.264)" ->
+                        CompatConvert.convertWithDialog(this, store, item) { converted ->
+                            if (converted != null) refreshLibraryList()
+                        }
+                    "Usuń" -> confirmDelete(listOf(item))
                 }
             }
             .show()
@@ -2608,19 +2624,44 @@ class MainActivity : Activity() {
     }
 
     private fun showDetails(item: MediaItem) {
-        val dateFormat = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("pl", "PL"))
-        val msg = buildString {
-            append("Nazwa pliku: ${item.fileName}\n")
-            append("Format: ${item.format.uppercase()}\n")
-            append("Rozmiar: ${Logic.formatSize(item.sizeBytes)}\n")
-            if (item.durationMs > 0) append("Czas trwania: ${Logic.formatDuration(item.durationMs)}\n")
-            append("Pobrano: ${dateFormat.format(Date(item.createdAt))}\n")
-            append("Źródło: ${item.platform}\n")
-            item.sourceUrl?.let { append("Link: $it\n") }
-            if (item.tags.isNotEmpty()) append("Tagi: " + item.tags.joinToString(", ") { "#$it" } + "\n")
-            append("\nPlik jest w prywatnym folderze aplikacji i nie widnieje w galerii, dopóki go nie wyeksportujesz.")
+        // kodek odczytujemy z pliku (MediaExtractor) poza wątkiem UI (v1.2.2)
+        io.execute {
+            val probe = MediaProbe.probe(item.path)
+            runOnUiThread {
+                val dateFormat = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("pl", "PL"))
+                val msg = buildString {
+                    append("Nazwa pliku: ${item.fileName}\n")
+                    append("Format: ${item.format.uppercase()}\n")
+                    if (probe != null && probe.hasVideoTrack) {
+                        append("Kodek wideo: ${probe.videoCodecLabel}")
+                        if (probe.width > 0 && probe.height > 0)
+                            append(" (${probe.width}×${probe.height})")
+                        append("\n")
+                    }
+                    if (probe != null && probe.hasAudioTrack) {
+                        append("Kodek dźwięku: ${probe.audioCodecLabel}\n")
+                    }
+                    if (probe != null && probe.hasVideoTrack) {
+                        append(
+                            if (probe.likelyBlackScreen)
+                                "Odtwarzanie na tym telefonie: może nie działać " +
+                                    "(brak sprzętowego dekodera — czarny ekran). " +
+                                    "Pomaga „Konwertuj do MP4 (H.264)” z menu pliku.\n"
+                            else "Odtwarzanie na tym telefonie: zgodne.\n"
+                        )
+                    }
+                    append("Rozmiar: ${Logic.formatSize(item.sizeBytes)}\n")
+                    if (item.durationMs > 0) append("Czas trwania: ${Logic.formatDuration(item.durationMs)}\n")
+                    append("Pobrano: ${dateFormat.format(Date(item.createdAt))}\n")
+                    append("Źródło: ${item.platform}\n")
+                    item.sourceUrl?.let { append("Link: $it\n") }
+                    if (item.tags.isNotEmpty()) append("Tagi: " + item.tags.joinToString(", ") { "#$it" } + "\n")
+                    append("\nPlik jest w prywatnym folderze aplikacji i nie widnieje w galerii, dopóki go nie wyeksportujesz.")
+                }
+                VsDialog.Builder(this).setTitle(item.title).setMessage(msg)
+                    .setPositiveButton("OK", null).show()
+            }
         }
-        VsDialog.Builder(this).setTitle(item.title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun renameItem(item: MediaItem) {
@@ -2914,6 +2955,11 @@ class MainActivity : Activity() {
             prefs.incognito = it
             toast(if (it) "Historia pobierania nie będzie zapisywana. Pliki nadal trafiają do biblioteki."
                   else "Historia pobierania włączona.")
+        })
+        downloadCard.addView(switchRow("Preferuj zgodność odtwarzania (H.264)", prefs.preferCompatCodecs) {
+            prefs.preferCompatCodecs = it
+            toast(if (it) "Pobieranie wybierze H.264 + AAC, które odtwarza telefon. Powyżej 1080p może to oznaczać 1080p zamiast 1440p/4K w VP9/AV1."
+                  else "Pobieranie wybierze najlepszą jakość bez względu na kodek — VP9/AV1 może dać czarny ekran na tym telefonie.")
         })
         column.addView(downloadCard, lp(top = 14))
 

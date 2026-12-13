@@ -104,6 +104,11 @@ class Prefs(context: Context) {
     var incognito: Boolean
         get() = p.getBoolean("incognito", false)
         set(v) = p.edit().putBoolean("incognito", v).apply()
+    /** Preferuj H.264+AAC przy pobieraniu (zgodność odtwarzania, v1.2.2).
+     *  Domyślnie włączone — VP9/AV1 z YouTube daje czarny ekran na części telefonów. */
+    var preferCompatCodecs: Boolean
+        get() = p.getBoolean("preferCompatCodecs", true)
+        set(v) = p.edit().putBoolean("preferCompatCodecs", v).apply()
 
     // --- biblioteka v1.2.0: statystyki, porządkowanie, blokada PIN ---
     /** Łączna liczba pobranych bajtów od instalacji (licznik, tylko rośnie).
@@ -133,7 +138,8 @@ class Prefs(context: Context) {
         sponsorBlockMode = sponsorBlockMode, sponsorCategories = sponsorCategories,
         audioQuality = audioQuality, nameTemplate = nameTemplate,
         concurrentFragments = concurrentFragments, rateLimitKbps = rateLimitKbps,
-        skipDuplicates = skipDuplicates, incognito = incognito
+        skipDuplicates = skipDuplicates, incognito = incognito,
+        preferCompatCodecs = preferCompatCodecs
     )
 
     /** Migawka ustawień do kopii zapasowej (JSON).

@@ -56,9 +56,23 @@ fun main() {
     check("czas zero", Logic.formatDuration(0) == "—")
     check("eta minuty", Logic.formatEta(125).contains("2 min"))
 
-    // selektory formatów
-    check("mp4 najlepsza", Logic.mp4FormatSelector(0).contains("bestvideo[ext=mp4]"))
-    check("mp4 720", Logic.mp4FormatSelector(720).contains("height<=720"))
+    // selektory formatów (v1.2.2: domyślnie zgodność H.264 avc1 + AAC mp4a)
+    check("mp4 najlepsza zgodna avc1+mp4a",
+        Logic.mp4FormatSelector(0).startsWith("bv*[vcodec^=avc1]+ba[acodec^=mp4a]"))
+    check("mp4 720 zgodna avc1 i height",
+        Logic.mp4FormatSelector(720).startsWith("bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]"))
+    check("mp4 zgodna fallback ext mp4 dopiero po avc1",
+        Logic.mp4FormatSelector(1080).indexOf("vcodec^=avc1") <
+            Logic.mp4FormatSelector(1080).indexOf("ext=mp4"))
+    check("mp4 zgodna 2160 schodzi do avc1 bez limitu wysokości",
+        Logic.mp4FormatSelector(2160).contains("/bv*[vcodec^=avc1]+ba[acodec^=mp4a]/"))
+    check("mp4 zgodna ma ostateczny fallback /b",
+        Logic.mp4FormatSelector(720).endsWith("/b"))
+    check("mp4 bez zgodności stara kolejność",
+        Logic.mp4FormatSelector(0, preferCompat = false)
+            .startsWith("bestvideo[ext=mp4]+bestaudio[ext=m4a]"))
+    check("mp4 720 bez zgodności height",
+        Logic.mp4FormatSelector(720, preferCompat = false).contains("height<=720"))
     check("mp3 selector", Logic.mp3FormatSelector() == "bestaudio/best")
     check("oszczędzanie danych cap", Logic.effectiveHeight(1080, true) == 480)
     check("oszczędzanie danych najlepsza", Logic.effectiveHeight(0, true) == 480)
@@ -295,8 +309,60 @@ fun main() {
     check("args opus jakość", opusArgs[opusArgs.indexOf("--audio-quality") + 1] == "192K")
     val wavArgs = DownloadLogic.ytDlpOptionArgs(DownloadOptions(), "wav")
     check("args wav bez okładki", !wavArgs.contains("--embed-thumbnail"))
-    check("selektor mkv", DownloadLogic.videoSelector("mkv", 720).contains("bestvideo[height<=720]+bestaudio"))
-    check("selektor mp4", DownloadLogic.videoSelector("mp4", 720).contains("ext=mp4"))
+    check("selektor mkv zgodny avc1+mp4a",
+        DownloadLogic.videoSelector("mkv", 720)
+            .startsWith("bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]"))
+    check("selektor mkv bez zgodności najlepsza jakość",
+        DownloadLogic.videoSelector("mkv", 720, preferCompat = false)
+            .contains("bestvideo[height<=720]+bestaudio"))
+    check("selektor mkv najlepsza zgodna",
+        DownloadLogic.videoSelector("mkv", 0).startsWith("bv*[vcodec^=avc1]"))
+    check("selektor mp4 zgodny avc1",
+        DownloadLogic.videoSelector("mp4", 720).contains("vcodec^=avc1"))
+    check("opcje domyślnie zgodność włączona", DownloadOptions().preferCompatCodecs)
+    check("notka jakości 1080 brak", DownloadLogic.highQualityCodecNote(1080, true) == null)
+    check("notka jakości 720 brak", DownloadLogic.highQualityCodecNote(720, false) == null)
+    check("notka 2160 zgodność informuje o 1080p H.264",
+        DownloadLogic.highQualityCodecNote(2160, true)?.contains("1080p H.264") == true)
+    check("notka 1440 bez zgodności ostrzega o czarnym ekranie",
+        DownloadLogic.highQualityCodecNote(1440, false)?.contains("czarny ekran") == true)
+    check("notka najlepsza zgodność jest",
+        DownloadLogic.highQualityCodecNote(0, true) != null)
+
+    // kodeki v1.2.2: nazwy, czarny ekran, konwersja
+    check("kodek avc = H.264", CodecLogic.friendlyName("video/avc") == "H.264")
+    check("kodek av01 = AV1", CodecLogic.friendlyName("video/av01") == "AV1")
+    check("kodek vp9", CodecLogic.friendlyName("video/x-vnd.on2.vp9") == "VP9")
+    check("kodek hevc", CodecLogic.friendlyName("video/hevc").contains("H.265"))
+    check("kodek mp4a = AAC", CodecLogic.friendlyName("audio/mp4a-latm") == "AAC")
+    check("kodek opus", CodecLogic.friendlyName("audio/opus") == "Opus")
+    check("kodek nieznany", CodecLogic.friendlyName(null) == "nieznany")
+    check("czarny ekran AV1 tylko programowy dekoder",
+        CodecLogic.likelyBlackScreen("video/av01", true, false, true))
+    check("czarny ekran AV1 brak dekodera",
+        CodecLogic.likelyBlackScreen("video/av01", true, false, false))
+    check("AV1 ze sprzętowym dekoderem OK",
+        !CodecLogic.likelyBlackScreen("video/av01", true, true, true))
+    check("VP9 tylko programowy = ryzyko",
+        CodecLogic.likelyBlackScreen("video/x-vnd.on2.vp9", true, false, true))
+    check("VP9 sprzętowy OK",
+        !CodecLogic.likelyBlackScreen("video/x-vnd.on2.vp9", true, true, true))
+    check("H.264 programowy nie alarmuje",
+        !CodecLogic.likelyBlackScreen("video/avc", true, false, true))
+    check("brak ścieżki wideo nie alarmuje",
+        !CodecLogic.likelyBlackScreen(null, false, null, null))
+    check("tytuł konwersji", CodecLogic.convertedTitle("Beat It") == "Beat It (H.264)")
+    check("tytuł konwersji bez dublowania",
+        CodecLogic.convertedTitle("Beat It (H.264)") == "Beat It (H.264)")
+    val convArgs = CodecLogic.convertArgs("/in.mp4", "/out.mp4", hasAudio = true)
+    check("konwersja libx264+aac",
+        convArgs.contains("libx264") && convArgs.contains("aac") &&
+            convArgs.contains("yuv420p") && convArgs.last() == "/out.mp4")
+    check("konwersja mapuje wideo i audio",
+        convArgs.contains("0:v:0") && convArgs.contains("0:a:0"))
+    val convNoAudio = CodecLogic.convertArgs("/in.mkv", "/out.mp4", hasAudio = false)
+    check("konwersja bez dźwięku -an",
+        convNoAudio.contains("-an") && !convNoAudio.contains("0:a:0"))
     check("języki napisów normalizacja", DownloadLogic.subtitleLangsArg(" PL,,EN ,pl") == "pl,en")
     check("napisy z JSON yt-dlp", Engine.parseSubtitleLangs(
         "{\"subtitles\":{\"en\":[],\"pl\":[]},\"automatic_captions\":{\"de\":[],\"en-orig\":[]}}"

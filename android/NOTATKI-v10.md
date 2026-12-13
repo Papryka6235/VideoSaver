@@ -312,3 +312,47 @@ Narzędzia) — wyłącznie wygląd, funkcje bez zmian:
 - Weryfikacja: testy logiki 218 OK / 0 FAIL, apksigner v2+v3, ten sam
   certyfikat co v1.0–v1.2.0, badging vc5/1.2.1. Podglądy (makiety renderowane
   programowo, nie zrzuty z urządzenia): `assets/preview-v121/`.
+
+## v1.2.2 zgodność kodeków (2026-12-13, versionCode 6)
+
+Objaw zgłoszony przez Antoniego: teledysk „Beat It" z YouTube odtwarza się
+na Galaxy A25 z czarnym ekranem, dźwięk działa.
+
+Przyczyna: selektor MP4 filtrował tylko po kontenerze (`bestvideo[ext=mp4]`),
+a YouTube serwuje część filmów w AV1/VP9 także w kontenerze MP4. Galaxy A25
+(Exynos 1280) nie ma sprzętowego dekodera AV1, więc MediaPlayer gra sam
+dźwięk. Sam programowy dekoder AV1 z AOSP w praktyce nie wystarcza
+odtwarzaczowi przy rozdzielczościach z YouTube.
+
+Naprawa:
+- Selektory (`Logic.mp4FormatSelector`, `DownloadLogic.videoSelector` dla
+  MKV) przy włączonej zgodności (nowe ustawienie „Preferuj zgodność
+  odtwarzania (H.264)", `Prefs.preferCompatCodecs`, domyślnie ON) wybierają
+  `bv*[vcodec^=avc1]+ba[acodec^=mp4a]` z fallbackami avc1 → ext=mp4/m4a →
+  dowolny format. H.264 na YouTube zwykle kończy się na 1080p, więc przy
+  1440p/4K zgodny selektor świadomie schodzi do najlepszego avc1, a UI
+  pokazuje przy wyborze jakości uczciwą informację
+  (`DownloadLogic.highQualityCodecNote`). Wyłączenie zgodności wraca do
+  starych selektorów (najlepsza jakość bez względu na kodek).
+- Nowy moduł `Compat.kt`: `CodecLogic` (czysta logika: nazwy kodeków,
+  `likelyBlackScreen`, argumenty konwersji), `MediaProbe` (MediaExtractor +
+  MediaCodecList — czy jest sprzętowy dekoder dla ścieżki wideo),
+  `CompatConvert` (konwersja ffmpeg do MP4 libx264/AAC z postępem i
+  anulowaniem; kopia do biblioteki z dopiskiem „ (H.264)", oryginał zostaje,
+  folder/tagi/źródło zachowane).
+- Odtwarzacz: przed startem probe kodeka; niezgodny → dialog „Ten plik ma
+  kodek, którego telefon nie odtwarza" z opcjami „Konwertuj do MP4 (H.264)”
+  (po konwersji odtwarza kopię) i „Pobierz ponownie w zgodnym formacie”
+  (gdy znany link źródłowy; kolejka, MP4 do 1080p, force mimo duplikatu).
+  Ten sam dialog przy braku obrazu po onPrepared (videoWidth=0) i przy
+  błędzie odtwarzania wideo.
+- Biblioteka: menu pliku ma „Konwertuj do MP4 (H.264)” dla filmów;
+  Szczegóły pliku pokazują kodek wideo (z rozdzielczością), kodek dźwięku
+  i zgodność odtwarzania na tym telefonie.
+- Weryfikacja: testy logiki 250 OK / 0 FAIL (selektory avc1/aac, fallbacki,
+  jakości, notka >1080p, nazwy kodeków, likelyBlackScreen, argumenty
+  konwersji); konwersja na hoście na wygenerowanej próbce AV1+Opus
+  (640×360, 4 s) dokładnie argumentami aplikacji → MP4 H.264+AAC 640×360,
+  4,0 s, postęp -progress działa. yt-dlp na hoście niedostępny — selektory
+  pokryte testami jednostkowymi; prawdziwe pobranie „Beat It” i konwersja
+  starego pliku do weryfikacji na Galaxy A25.

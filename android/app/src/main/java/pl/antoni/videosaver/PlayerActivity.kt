@@ -105,6 +105,9 @@ class PlayerActivity : Activity() {
     private var subtitlesEnabled = true
     private var subtitleFile: File? = null
     private var loadToken = 0
+    /** Dialog niezgodnego kodeka pokazujemy raz na wczytanie pliku (v1.2.2). */
+    private var compatDialogShown = false
+    private var lastProbe: MediaProbeInfo? = null
 
     private var controlsVisible = true
     private var seeking = false
@@ -261,6 +264,8 @@ class PlayerActivity : Activity() {
         val media = item ?: return
         loadToken++
         prepared = false
+        compatDialogShown = false
+        lastProbe = null
         mediaPlayer = null
         cues = emptyList()
         subtitleFile = null
@@ -278,7 +283,7 @@ class PlayerActivity : Activity() {
         } else {
             // Film przejmuje dźwięk — muzyka w tle nie gra pod filmem.
             if (AudioPlayerState.isActive) AudioPlayerService.stop(this)
-            startVideo(media, autoplay, resume)
+            checkCompatThenStart(media, autoplay, resume)
             loadSubtitles(media)
         }
     }
@@ -300,6 +305,84 @@ class PlayerActivity : Activity() {
 
     // ---------- wideo ----------
 
+    /**
+     * Przed startem sprawdzamy kodek pliku (v1.2.2): AV1/VP9 bez sprzętowego
+     * dekodera daje czarny ekran przy grającym dźwięku — zamiast tego dialog
+     * z konwersją do H.264 albo ponownym pobraniem w zgodnym formacie.
+     */
+    private fun checkCompatThenStart(media: MediaItem, autoplay: Boolean, resume: Boolean) {
+        val token = loadToken
+        Thread {
+            val probe = MediaProbe.probe(media.path)
+            runOnUiThread {
+                if (token != loadToken || isFinishing || isDestroyed) return@runOnUiThread
+                lastProbe = probe
+                if (probe != null && probe.likelyBlackScreen) {
+                    setControlsVisible(true)
+                    showIncompatibleCodecDialog(media, probe)
+                } else {
+                    startVideo(media, autoplay, resume)
+                }
+            }
+        }.start()
+    }
+
+    private fun showIncompatibleCodecDialog(media: MediaItem, probe: MediaProbeInfo?) {
+        if (compatDialogShown || isFinishing || isDestroyed) return
+        compatDialogShown = true
+        runCatching { videoView?.pause() }
+        playButton.text = "▶"
+        val codec = probe?.videoCodecLabel ?: "nieobsługiwany"
+        val resolution = if (probe != null && probe.width > 0 && probe.height > 0)
+            " (${probe.width}×${probe.height})" else ""
+        val builder = VsDialog.Builder(this)
+            .setTitle("Ten plik ma kodek, którego telefon nie odtwarza")
+            .setMessage(
+                "Obraz jest zakodowany jako $codec$resolution, a ten telefon nie ma " +
+                    "dla niego sprzętowego dekodera — dlatego widać czarny ekran, " +
+                    "choć dźwięk działa.\n\n" +
+                    "Możesz przekonwertować plik do MP4 (H.264) — kopia trafi do " +
+                    "biblioteki, oryginał zostaje" +
+                    if (!media.sourceUrl.isNullOrBlank())
+                        ", albo pobrać go ponownie w zgodnym formacie." else "."
+            )
+            .setPositiveButton("Konwertuj do MP4 (H.264)") { _, _ ->
+                CompatConvert.convertWithDialog(this, store, media) { converted ->
+                    if (converted != null && !isFinishing) {
+                        // odtwarzamy od razu zgodną kopię
+                        queue = queue.toMutableList().apply {
+                            add(queueIndex + 1, converted)
+                        }
+                        loadItem(queueIndex + 1, autoplay = true, resume = false,
+                            fromService = false)
+                    }
+                }
+            }
+        if (!media.sourceUrl.isNullOrBlank()) {
+            builder.setNeutralButton("Pobierz ponownie w zgodnym formacie") { _, _ ->
+                DownloadManager.enqueue(
+                    this,
+                    DownloadJob(
+                        url = media.sourceUrl,
+                        title = media.title,
+                        platform = Logic.detectPlatform(media.sourceUrl),
+                        format = "mp4",
+                        height = 1080,
+                        durationMs = media.durationMs,
+                        force = true
+                    )
+                )
+                Toast.makeText(
+                    this,
+                    "Pobieranie zgodnej wersji (H.264, do 1080p) dodane do kolejki — " +
+                        "zobaczysz je w zakładce Pobieranie.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        builder.setNegativeButton("Zamknij", null).show()
+    }
+
     private fun startVideo(media: MediaItem, autoplay: Boolean, resume: Boolean) {
         val vv = videoView ?: return
         vv.setVideoURI(Uri.fromFile(File(media.path)))
@@ -309,6 +392,13 @@ class PlayerActivity : Activity() {
             mp.isLooping = false
             videoWidth = mp.videoWidth
             videoHeight = mp.videoHeight
+            // dźwięk jest, obrazu nie ma (kodek bez dekodera) — dialog zamiast
+            // czarnego ekranu; probe z checkCompatThenStart zwykle łapie to wcześniej
+            if (videoWidth <= 0 || videoHeight <= 0) {
+                setControlsVisible(true)
+                showIncompatibleCodecDialog(media, lastProbe)
+                return@setOnPreparedListener
+            }
             applyVideoSpeed(videoSpeed, keepPaused = !autoplay)
             val resumeMs = media.lastPositionMs
             if (resume && resumeMs > 3000 && resumeMs < vv.duration - 5000) {
@@ -332,12 +422,18 @@ class PlayerActivity : Activity() {
             }
         }
         vv.setOnErrorListener { _, _, _ ->
-            Toast.makeText(
-                this,
-                "Nie udało się odtworzyć tego pliku (format może nie być obsługiwany przez odtwarzacz).",
-                Toast.LENGTH_LONG
-            ).show()
             setControlsVisible(true)
+            // błąd odtwarzania wideo = najczęściej nieobsługiwany kodek:
+            // ten sam dialog z konwersją co przy czarnym ekranie
+            if (lastProbe?.hasVideoTrack != false) {
+                showIncompatibleCodecDialog(media, lastProbe)
+            } else {
+                Toast.makeText(
+                    this,
+                    "Nie udało się odtworzyć tego pliku.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             true
         }
     }

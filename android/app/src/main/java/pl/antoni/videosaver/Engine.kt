@@ -297,7 +297,7 @@ object Engine {
         if (DownloadLogic.isAudioFormat(format)) {
             request.addOption("-f", Logic.mp3FormatSelector())
         } else {
-            request.addOption("-f", DownloadLogic.videoSelector(format, height))
+            request.addOption("-f", DownloadLogic.videoSelector(format, height, options.preferCompatCodecs))
         }
         // napisy, metadane, okładka, rozdziały, SponsorBlock, fragment,
         // równoległe fragmenty i limit prędkości (DownloadLogic)

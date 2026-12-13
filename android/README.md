@@ -10,14 +10,16 @@ uruchomieniu).
 
 ![Ikona VideoSaver](assets/videosaver-icon.png)
 
-## Funkcje (v1.2.1)
+## Funkcje (v1.2.2)
 
 Nawigacja dolna — 5 zakładek: **Główna / Pobieranie / Biblioteka / Narzędzia /
 Ustawienia**. Motyw ciemny (3 palety), jasny i systemowy, kolor przewodni do wyboru,
 zaokrąglone karty, ekran główny kompaktowy bez przewijania. Od v1.2.1: profesjonalne
 wyskakujące okienka w stylu aplikacji (gradientowy kafelek z ikoną, przyciski-pigułki,
 listy wyboru jako karty, animacja wejścia) oraz kolorowe karty narzędzi i nagłówki
-zakładek z gradientowymi ikonami.
+zakładek z gradientowymi ikonami. Od v1.2.2: pobieranie preferuje kodeki zgodne
+z odtwarzaczem telefonu (H.264 + AAC), a plik w nieobsługiwanym kodeku (np. AV1)
+zamiast czarnego ekranu pokazuje dialog z konwersją do MP4 (H.264).
 
 - **Pobieranie:** rozpoznawanie platformy, podgląd przed pobraniem (miniatura, tytuł,
   długość, realne rozdzielczości i rozmiary), film MP4/MKV 360p–4K (zależnie od źródła),
@@ -121,6 +123,18 @@ Aplikacja Seal była inspiracją architektury silnika; kod Seal nie był kopiowa
 
 ## Zmiany
 
+- **v1.2.2** — naprawa czarnego ekranu w odtwarzaczu (dźwięk grał, obrazu nie
+  było): YouTube serwuje część filmów w AV1/VP9 także w kontenerze MP4, a telefon
+  bez sprzętowego dekodera takiego kodeka (np. Galaxy A25 i AV1) nie pokaże obrazu.
+  Pobieranie domyślnie preferuje teraz H.264 (avc1) + AAC (mp4a) dla MP4 i MKV
+  (ustawienie „Preferuj zgodność odtwarzania (H.264)” w Ustawieniach → Pobieranie;
+  powyżej 1080p oznacza to zwykle 1080p zamiast 1440p/4K w VP9/AV1, o czym
+  aplikacja informuje przy wyborze jakości). Odtwarzacz wykrywa nieobsługiwany
+  kodek i pokazuje dialog „Ten plik ma kodek, którego telefon nie odtwarza”
+  z opcjami konwersji do MP4 (H.264) przez wbudowany ffmpeg (kopia do biblioteki,
+  oryginał zostaje) oraz ponownego pobrania w zgodnym formacie. Konwersja jest też
+  w menu pliku, a Szczegóły pliku pokazują kodek wideo/dźwięku i zgodność
+  odtwarzania na tym telefonie.
 - **v1.2.1** — poprawka wyglądu po teście na Galaxy A25: wszystkie wyskakujące
   okienka w nowym, profesjonalnym stylu aplikacji (zamiast szarych dialogów
   Androida), kolorowe karty w zakładce Narzędzia, gradientowe nagłówki zakładek,
