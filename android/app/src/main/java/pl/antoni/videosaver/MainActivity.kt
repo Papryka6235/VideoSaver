@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
@@ -29,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AlphaAnimation
 import android.view.animation.TranslateAnimation
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -42,6 +44,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 
 data class Palette(
@@ -509,7 +512,8 @@ class MainActivity : Activity() {
         return when {
             linkText.isBlank() -> ""
             url == null -> "To nie wygląda na link"
-            else -> "Rozpoznano: ${Logic.detectPlatform(url).label}"
+            else -> "Rozpoznano: ${Logic.detectPlatform(url).label}" +
+                if (PlaylistLogic.looksLikePlaylist(url)) " • playlista" else ""
         }
     }
 
@@ -651,6 +655,209 @@ class MainActivity : Activity() {
             toast("Wklej prawidłowy link, np. z YouTube, TikToka albo bezpośredni link do pliku MP4.")
             return
         }
+        // Link z playlistą: najpierw sprawdź silnikiem i zapytaj, co pobrać.
+        // Zwykły film pobiera się od razu, bez pytań (bez stałego przełącznika).
+        if (PlaylistLogic.looksLikePlaylist(url)) {
+            checkPlaylist(url)
+            return
+        }
+        enqueueSingle(url)
+    }
+
+    private fun checkPlaylist(url: String) {
+        val processId = "playlist-" + UUID.randomUUID().toString()
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Sprawdzam playlistę…")
+            .setMessage("Pobieram listę filmów z playlisty. To może potrwać kilka sekund.")
+            .setNegativeButton("Anuluj") { _, _ -> Engine.cancelPlaylistCheck(processId) }
+            .setCancelable(false)
+            .show()
+        io.execute {
+            try {
+                val info = Engine.fetchPlaylist(this, url, processId)
+                runOnUiThread {
+                    progress.dismiss()
+                    if (info == null || info.entries.size < 2) {
+                        // link tylko wyglądał na playlistę — normalne pobranie pojedynczego filmu
+                        enqueueSingle(url)
+                    } else {
+                        showPlaylistDialog(url, info)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    progress.dismiss()
+                    val msg = Logic.friendlyError(e.message)
+                    if (PlaylistLogic.hasSingleVideo(url)) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Nie udało się sprawdzić playlisty")
+                            .setMessage(msg + "\n\nMożesz pobrać tylko ten jeden film z linka.")
+                            .setPositiveButton("Pobierz tylko ten film") { _, _ -> enqueueSingle(url) }
+                            .setNegativeButton("Anuluj", null)
+                            .show()
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("Nie udało się sprawdzić playlisty")
+                            .setMessage(msg)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showPlaylistDialog(url: String, info: PlaylistInfo) {
+        val countText = if (info.truncated) "ponad ${PlaylistLogic.MAX_ENTRIES}" else "${info.totalCount}"
+        val message = buildString {
+            append(info.title)
+            append("\n\nFormat: ").append(if (selectedFormat == "mp3") "MP3 — tylko dźwięk" else "MP4 — film")
+            if (selectedFormat == "mp4") {
+                append(", jakość: ").append(if (selectedHeight <= 0) "najlepsza" else "${selectedHeight}p")
+            }
+            append(". Filmy pobiorą się po kolei do prywatnej biblioteki.")
+            if (info.truncated) {
+                append("\n\nPlaylista ma więcej niż ${PlaylistLogic.MAX_ENTRIES} filmów — ")
+                append("pobierzę pierwsze ${PlaylistLogic.MAX_ENTRIES}. Możesz też wybrać filmy z pierwszych ${PlaylistLogic.MAX_ENTRIES}.")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("To jest playlista ($countText filmów)")
+            .setMessage(message)
+            .setPositiveButton("Cała playlista") { _, _ -> enqueuePlaylist(url, info, info.entries) }
+            .setNeutralButton("Wybierz filmy") { _, _ -> showPlaylistPicker(url, info) }
+            .setNegativeButton(if (PlaylistLogic.hasSingleVideo(url)) "Tylko ten film" else "Anuluj") { _, _ ->
+                if (PlaylistLogic.hasSingleVideo(url)) enqueueSingle(url)
+            }
+            .show()
+    }
+
+    private fun showPlaylistPicker(url: String, info: PlaylistInfo) {
+        val checked = BooleanArray(info.entries.size) { true }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+        }
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        val counter = text("", 13f, pal.muted, bold = true)
+        headerRow.addView(counter, lpWeight(1f))
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val checkBoxes = mutableListOf<CheckBox>()
+        lateinit var dialog: AlertDialog
+        fun refreshCounter() {
+            val n = checked.count { it }
+            counter.text = "Zaznaczono: $n z ${info.entries.size}"
+            val btn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            btn?.text = "Pobierz zaznaczone ($n)"
+            btn?.isEnabled = n > 0
+        }
+        headerRow.addView(chip("Zaznacz wszystkie", false) {
+            checked.fill(true)
+            checkBoxes.forEach { it.isChecked = true }
+            refreshCounter()
+        }, lpWrap(left = 6))
+        headerRow.addView(chip("Odznacz", false) {
+            checked.fill(false)
+            checkBoxes.forEach { it.isChecked = false }
+            refreshCounter()
+        }, lpWrap(left = 6))
+        column.addView(headerRow)
+        if (info.truncated) {
+            column.addView(
+                text("Playlista ma ponad ${PlaylistLogic.MAX_ENTRIES} filmów — lista pokazuje pierwsze ${PlaylistLogic.MAX_ENTRIES}.", 12f, pal.accent),
+                lp(top = 6)
+            )
+        }
+        info.entries.forEachIndexed { index, entry ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), dp(5), dp(2), dp(5))
+                isClickable = true; isFocusable = true
+            }
+            val checkBox = CheckBox(this).apply {
+                isChecked = true
+                buttonTintList = android.content.res.ColorStateList.valueOf(pal.accent)
+                setOnCheckedChangeListener { _, isChecked ->
+                    checked[index] = isChecked
+                    refreshCounter()
+                }
+            }
+            checkBoxes.add(checkBox)
+            row.addView(checkBox)
+            val thumb = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = rounded(pal.surface, 8)
+                layoutParams = LinearLayout.LayoutParams(dp(64), dp(40)).apply { leftMargin = dp(4) }
+                tag = entry.thumbnailUrl
+            }
+            row.addView(thumb)
+            val infoBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            infoBox.addView(text("${index + 1}. ${entry.title}", 13.5f, pal.text, bold = true).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            if (entry.durationMs > 0) {
+                infoBox.addView(text(Logic.formatDuration(entry.durationMs), 12f, pal.muted))
+            }
+            row.addView(infoBox, lpWeight(1f, left = 8))
+            row.setOnClickListener { checkBox.isChecked = !checkBox.isChecked }
+            listBox.addView(row)
+            val thumbUrl = entry.thumbnailUrl
+            if (!thumbUrl.isNullOrBlank()) {
+                io.execute {
+                    val tmp = File(cacheDir, "playlist-thumb-$index.jpg")
+                    if (Engine.downloadThumbnail(thumbUrl, tmp)) {
+                        val bmp = BitmapFactory.decodeFile(tmp.absolutePath)
+                        runOnUiThread { if (bmp != null && thumb.tag == thumbUrl) thumb.setImageBitmap(bmp) }
+                    }
+                }
+            }
+        }
+        val scroll = ScrollView(this).apply {
+            addView(listBox)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(430)
+            )
+        }
+        column.addView(scroll, lp(top = 8))
+        dialog = AlertDialog.Builder(this)
+            .setTitle(info.title)
+            .setView(column)
+            .setPositiveButton("Pobierz zaznaczone") { _, _ ->
+                val chosen = info.entries.filterIndexed { index, _ -> checked[index] }
+                if (chosen.isNotEmpty()) enqueuePlaylist(url, info, chosen)
+            }
+            .setNegativeButton("Anuluj", null)
+            .create()
+        dialog.show()
+        refreshCounter()
+    }
+
+    private fun enqueuePlaylist(url: String, info: PlaylistInfo, entries: List<PlaylistEntry>) {
+        val batchId = UUID.randomUUID().toString()
+        val jobs = entries.map { entry ->
+            val entryPlatform = Logic.detectPlatform(entry.url)
+            DownloadJob(
+                url = entry.url,
+                title = entry.title,
+                platform = if (entryPlatform == Platform.UNKNOWN) Logic.detectPlatform(url) else entryPlatform,
+                format = selectedFormat,
+                height = selectedHeight,
+                thumbnailUrl = entry.thumbnailUrl,
+                durationMs = entry.durationMs,
+                batchId = batchId,
+                batchTitle = info.title,
+                batchUrl = url
+            )
+        }
+        DownloadManager.enqueueBatch(this, jobs, info.title, url)
+        toast("Dodano ${jobs.size} filmów z playlisty do kolejki. Pobierają się po kolei do prywatnej biblioteki.")
+        refreshDownloadsBox()
+    }
+
+    private fun enqueueSingle(url: String) {
         val platform = Logic.detectPlatform(url)
         val p = if (previewForUrl == url) preview else null
         val directTitle = if (platform == Platform.DIRECT)
@@ -707,7 +914,27 @@ class MainActivity : Activity() {
             c.addView(metaRow, lp(top = 6))
             box.addView(c, lp(top = 8))
         }
-        queued.forEach { job ->
+        if (queued.size > 5) {
+            val c = card(paddingDp = 12)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            }
+            val batchTitle = queued.firstOrNull { it.batchTitle != null }?.batchTitle
+            row.addView(
+                text("W kolejce: ${queued.size} filmów" + if (batchTitle != null) " z playlisty „$batchTitle”" else "", 13f, pal.muted).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, lpWeight(1f)
+            )
+            row.addView(chip("Anuluj kolejkę", false) {
+                val summaries = DownloadManager.cancelQueued()
+                summaries.forEach { reportBatchSummaryFromUi(it) }
+                toast("Anulowano filmy czekające w kolejce.")
+                refreshDownloadsBox()
+            }, lpWrap(left = 8))
+            c.addView(row)
+            box.addView(c, lp(top = 8))
+        } else queued.forEach { job ->
             val c = card(paddingDp = 12)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -716,10 +943,24 @@ class MainActivity : Activity() {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, lpWeight(1f))
-            row.addView(chip("Usuń", false) { DownloadManager.requestCancel(job.id) }, lpWrap(left = 8))
+            row.addView(chip("Usuń", false) {
+                    DownloadManager.requestCancel(job.id)?.let { reportBatchSummaryFromUi(it) }
+                }, lpWrap(left = 8))
             c.addView(row)
             box.addView(c, lp(top = 8))
         }
+    }
+
+    /** Podsumowanie playlisty zakończonej anulowaniem z interfejsu (historia + komunikat). */
+    private fun reportBatchSummaryFromUi(summary: BatchSummary) {
+        io.execute {
+            store.addHistory(
+                summary.title, summary.url, summary.platformLabel,
+                if (summary.failed == 0 && summary.cancelled == 0) "OK" else "BLAD",
+                summary.message()
+            )
+        }
+        toast(summary.message())
     }
 
     private fun importFromDevice() {
@@ -1151,6 +1392,40 @@ class MainActivity : Activity() {
         })
         column.addView(settings, lp(top = 16))
 
+        // ikona aplikacji — warianty kolorystyczne tego samego designu
+        val iconCard = card()
+        iconCard.addView(text("Ikona aplikacji", 17f, pal.text, bold = true))
+        iconCard.addView(
+            text("Wybierz kolor ikony na ekranie głównym telefonu — np. czarną pod czarny telefon albo różową.", 13f, pal.muted),
+            lp(top = 4)
+        )
+        val selectedIcon = IconVariants.byId(prefs.iconVariant)
+        IconVariants.all.chunked(4).forEach { rowVariants ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowVariants.forEach { variant ->
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    background = if (variant.id == selectedIcon.id) rounded(pal.surface, 16, pal.accent) else null
+                    isClickable = true; isFocusable = true
+                    setOnClickListener { chooseIconVariant(variant) }
+                }
+                cell.addView(iconPreview(variant))
+                cell.addView(
+                    text(
+                        (if (variant.id == selectedIcon.id) "✓ " else "") + variant.label,
+                        11.5f, if (variant.id == selectedIcon.id) pal.text else pal.muted,
+                        bold = variant.id == selectedIcon.id
+                    ).apply { gravity = Gravity.CENTER; maxLines = 1 },
+                    lp(top = 6)
+                )
+                row.addView(cell, lpWeight(1f))
+            }
+            iconCard.addView(row, lp(top = 6))
+        }
+        column.addView(iconCard, lp(top = 14))
+
         // silnik
         val engineCard = card()
         engineCard.addView(text("Silnik pobierania", 17f, pal.text, bold = true))
@@ -1222,7 +1497,7 @@ class MainActivity : Activity() {
         infoCard.addView(text("Informacje", 17f, pal.text, bold = true))
         infoCard.addView(settingRow("Pomoc", "Jak pobierać, eksportować i odtwarzać") { showHelp() }, lp(top = 8))
         infoCard.addView(settingRow("Polityka prywatności", "Brak konta, brak analityki, pliki lokalnie") { showPrivacy() })
-        infoCard.addView(settingRow("O aplikacji", "VideoSaver 1.0.1 • licencja GPL-3.0") { showAbout() })
+        infoCard.addView(settingRow("O aplikacji", "VideoSaver 1.1.0 • licencja GPL-3.0") { showAbout() })
         column.addView(infoCard, lp(top = 14))
 
         column.addView(
@@ -1273,6 +1548,69 @@ class MainActivity : Activity() {
         return row
     }
 
+    /** Podgląd wariantu ikony rysowany tymi samymi kolorami co zasoby launchera. */
+    private fun iconPreview(variant: IconVariant): FrameLayout {
+        val box = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            background = rounded(variant.background, 14, pal.stroke)
+        }
+        val circle = View(this).apply {
+            background = rounded(variant.circle, 999)
+            layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
+        }
+        box.addView(circle)
+        val play = text("▶", 26f, variant.play, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        box.addView(play)
+        val arrow = text("⬇", 13f, variant.arrow, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ).apply { topMargin = dp(3); leftMargin = dp(4) }
+        }
+        box.addView(arrow)
+        return box
+    }
+
+    private fun chooseIconVariant(variant: IconVariant) {
+        if (variant.id == prefs.iconVariant) {
+            toast("Ikona „${variant.label}” jest już wybrana.")
+            return
+        }
+        try {
+            val pm = packageManager
+            val states = IconVariants.enabledStates(variant.id)
+            // najpierw włącz nowy alias, potem wyłącz pozostałe —
+            // ani przez chwilę nie ma sytuacji bez ikony w launcherze
+            val ordered = states.entries.sortedByDescending { it.value }
+            ordered.forEach { (alias, enabled) ->
+                pm.setComponentEnabledSetting(
+                    ComponentName(packageName, packageName + alias),
+                    if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+            prefs.iconVariant = variant.id
+            renderTab(2)
+            AlertDialog.Builder(this)
+                .setTitle("Ikona zmieniona: ${variant.label}")
+                .setMessage(
+                    "Ikona VideoSaver zmieni się na ekranie głównym telefonu. " +
+                        "Jeśli stara ikona jeszcze chwilę widać, to normalne — launcher odświeży ją za moment. " +
+                        "Aplikacja może się też na chwilę zamknąć, to standardowe zachowanie Androida przy zmianie ikony."
+                )
+                .setPositiveButton("OK", null)
+                .show()
+        } catch (e: Exception) {
+            toast("Nie udało się zmienić ikony. Spróbuj ponownie.")
+        }
+    }
+
     private fun chooseDefaultQuality() {
         val heights = listOf(0, 2160, 1440, 1080, 720, 480, 360, 240)
         val labels = heights.map { qualityLabel(it) }.toTypedArray()
@@ -1320,6 +1658,9 @@ class MainActivity : Activity() {
         3. Opcjonalnie dotknij „Sprawdź link”, aby zobaczyć podgląd i realne jakości.
         4. Wybierz format MP4 (film) albo MP3 (tylko dźwięk) oraz jakość i dotknij „Pobierz”.
 
+        Playlisty
+        Jeśli wkleisz link z playlistą (np. z YouTube), aplikacja zapyta, czy pobrać tylko ten jeden film, wybrane filmy z listy, czy całą playlistę. Filmy z playlisty pobierają się po kolei do prywatnej biblioteki, a na końcu dostaniesz podsumowanie, ile się udało. Z jednej playlisty pobierze się maksymalnie 200 filmów.
+
         Gdzie zapisują się pliki
         Wszystkie pobrania trafiają do prywatnej biblioteki VideoSaver (zakładka Pobrane). Nie pojawiają się w galerii telefonu. Aby zapisać plik w galerii, otwórz menu „⋮” przy pliku i wybierz „Zapisz w galerii”, albo przytrzymaj kilka kart, zaznacz je i wyeksportuj wsadowo.
 
@@ -1351,7 +1692,7 @@ class MainActivity : Activity() {
     """.trimIndent())
 
     private fun showAbout() = showTextDialog("O aplikacji", """
-        VideoSaver 1.0.1
+        VideoSaver 1.1.0
 
         Pobieranie i zarządzanie filmami oraz muzyką w prywatnej bibliotece na telefonie, z ręcznym eksportem do galerii.
 

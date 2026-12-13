@@ -29,7 +29,11 @@ data class DownloadJob(
     val format: String, // mp4 / mp3
     val height: Int,    // 0 = najlepsza
     val thumbnailUrl: String? = null,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /** Paczka playlisty: wspólne id, tytuł i link playlisty (do podsumowania). */
+    val batchId: String? = null,
+    val batchTitle: String? = null,
+    val batchUrl: String? = null
 )
 
 data class DownloadState(
@@ -48,6 +52,7 @@ object DownloadManager {
     @Volatile var cancelRequestedFor: String? = null
         private set
     private val listeners = mutableSetOf<() -> Unit>()
+    private val batches = BatchTracker()
 
     fun addListener(l: () -> Unit) { synchronized(listeners) { listeners.add(l) } }
     fun removeListener(l: () -> Unit) { synchronized(listeners) { listeners.remove(l) } }
@@ -61,9 +66,29 @@ object DownloadManager {
     fun enqueue(context: Context, job: DownloadJob) {
         synchronized(queue) { queue.addLast(job) }
         notifyListeners()
+        startService(context)
+    }
+
+    /** Cała playlista / zaznaczone filmy: jedna paczka, pobieranie po kolei, podsumowanie na końcu. */
+    fun enqueueBatch(context: Context, jobs: List<DownloadJob>, batchTitle: String, batchUrl: String) {
+        if (jobs.isEmpty()) return
+        val batchId = jobs.first().batchId
+        if (batchId != null) {
+            batches.register(batchId, batchTitle, batchUrl, jobs.first().platform.label, jobs.size)
+        }
+        synchronized(queue) { jobs.forEach { queue.addLast(it) } }
+        notifyListeners()
+        startService(context)
+    }
+
+    private fun startService(context: Context) {
         val intent = Intent(context, DownloadService::class.java).setAction(DownloadService.ACTION_START)
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
     }
+
+    /** Wynik zadania z paczki; zwraca podsumowanie, gdy paczka się skończyła. */
+    fun recordBatchResult(job: DownloadJob, outcome: String): BatchSummary? =
+        batches.record(job.batchId, outcome)
 
     fun nextJob(): DownloadJob? = synchronized(queue) { if (queue.isEmpty()) null else queue.removeFirst() }
     fun hasQueued(): Boolean = synchronized(queue) { queue.isNotEmpty() }
@@ -74,17 +99,39 @@ object DownloadManager {
         notifyListeners()
     }
 
-    fun requestCancel(jobId: String) {
+    /**
+     * Anulowanie zadania. Zwraca podsumowanie paczki, jeśli to anulowanie ją zakończyło
+     * (wołający pokazuje raport) — w przeciwnym razie null.
+     */
+    fun requestCancel(jobId: String): BatchSummary? {
         // anulowanie zadania z kolejki
-        var removed = false
+        var removedJob: DownloadJob? = null
         synchronized(queue) {
             val it = queue.iterator()
-            while (it.hasNext()) if (it.next().id == jobId) { it.remove(); removed = true }
+            while (it.hasNext()) {
+                val job = it.next()
+                if (job.id == jobId) { it.remove(); removedJob = job }
+            }
         }
-        if (removed) { notifyListeners(); return }
+        if (removedJob != null) {
+            notifyListeners()
+            return batches.record(removedJob.batchId, "ANULOWANO")
+        }
         cancelRequestedFor = jobId
         runCatching { YoutubeDL.getInstance().destroyProcessById(jobId) }
         notifyListeners()
+        return null
+    }
+
+    /** Anuluje wszystkie zadania czekające w kolejce (bieżące pobieranie trwa dalej). */
+    fun cancelQueued(): List<BatchSummary> {
+        val removed = synchronized(queue) {
+            val copy = queue.toList()
+            queue.clear()
+            copy
+        }
+        notifyListeners()
+        return removed.mapNotNull { batches.record(it.batchId, "ANULOWANO") }
     }
 
     fun isCancelRequested(jobId: String): Boolean = cancelRequestedFor == jobId
@@ -115,8 +162,9 @@ class DownloadService : Service() {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 val jobId = intent.getStringExtra(EXTRA_JOB_ID)
-                if (jobId != null) DownloadManager.requestCancel(jobId)
-                else DownloadManager.current?.job?.id?.let { DownloadManager.requestCancel(it) }
+                val summary = if (jobId != null) DownloadManager.requestCancel(jobId)
+                    else DownloadManager.current?.job?.id?.let { DownloadManager.requestCancel(it) }
+                if (summary != null) reportBatchSummary(summary)
             }
             else -> {
                 startForegroundCompat(progressNotification("Przygotowywanie pobierania…", -1, null))
@@ -182,25 +230,53 @@ class DownloadService : Service() {
                 durationMs = if (duration > 0) duration else job.durationMs
             )
             store.addHistory(title, job.url, job.platform.label, "OK", "Pobrano do prywatnej biblioteki (${Logic.formatSize(file.length())}).")
-            if (prefs.notifications) notifyDone("Pobrano: $title", "Plik jest w zakładce Pobrane (prywatna biblioteka).", true)
+            val summary = DownloadManager.recordBatchResult(job, "OK")
+            if (summary != null) reportBatchSummary(summary)
+            else if (job.batchId == null && prefs.notifications) {
+                notifyDone("Pobrano: $title", "Plik jest w zakładce Pobrane (prywatna biblioteka).", true)
+            }
         } catch (e: Exception) {
             val cancelled = DownloadManager.isCancelRequested(job.id) ||
                 (e.message ?: "").contains("cancel", ignoreCase = true)
             // sprzątnij częściowe pliki tego zadania
             partialFile?.let { runCatching { it.delete() } }
             cleanupPartials(store, job)
+            // błąd/anulowanie jednego filmu z playlisty nie zatrzymuje reszty kolejki
             if (cancelled) {
                 store.addHistory(job.title, job.url, job.platform.label, "ANULOWANO", "Pobieranie anulowane przez użytkownika.")
-                if (prefs.notifications) notifyDone("Anulowano pobieranie", job.title, false)
+                val summary = DownloadManager.recordBatchResult(job, "ANULOWANO")
+                if (summary != null) reportBatchSummary(summary)
+                else if (job.batchId == null && prefs.notifications) notifyDone("Anulowano pobieranie", job.title, false)
             } else {
                 val msg = if (e is IllegalStateException && (e.message ?: "").contains("Wi-Fi")) e.message!!
                     else Logic.friendlyError(e.message)
                 store.addHistory(job.title, job.url, job.platform.label, "BLAD", msg)
-                if (prefs.notifications) notifyDone("Błąd pobierania: ${job.title}", msg, false)
+                val summary = DownloadManager.recordBatchResult(job, "BLAD")
+                if (summary != null) reportBatchSummary(summary)
+                else if (job.batchId == null && prefs.notifications) notifyDone("Błąd pobierania: ${job.title}", msg, false)
             }
         } finally {
             DownloadManager.clearCancel(job.id)
             DownloadManager.setCurrent(null)
+        }
+    }
+
+    /** Podsumowanie playlisty: wpis w historii + jedno powiadomienie na końcu paczki. */
+    private fun reportBatchSummary(summary: BatchSummary) {
+        val store = Store(this)
+        val prefs = Prefs(this)
+        store.addHistory(
+            summary.title, summary.url, summary.platformLabel,
+            if (summary.failed == 0 && summary.cancelled == 0) "OK" else "BLAD",
+            summary.message()
+        )
+        if (prefs.notifications) {
+            notifyDone(
+                if (summary.failed == 0) "Playlista pobrana: ${summary.title}"
+                else "Playlista zakończona: ${summary.title}",
+                summary.message() + " Pliki są w zakładce Pobrane (prywatna biblioteka).",
+                summary.failed == 0
+            )
         }
     }
 

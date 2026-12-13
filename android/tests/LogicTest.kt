@@ -103,6 +103,77 @@ fun main() {
     check("isAudio mp3", Logic.isAudioFormat("mp3"))
     check("isAudio mp4 false", !Logic.isAudioFormat("mp4"))
 
+    // playlisty: wykrywanie linku
+    check("playlista watch+list", PlaylistLogic.looksLikePlaylist("https://www.youtube.com/watch?v=abc&list=PL123"))
+    check("playlista czysta", PlaylistLogic.looksLikePlaylist("https://www.youtube.com/playlist?list=PL123"))
+    check("playlista youtu.be+list", PlaylistLogic.looksLikePlaylist("https://youtu.be/abc?list=PL123"))
+    check("zwykły film nie playlista", !PlaylistLogic.looksLikePlaylist("https://www.youtube.com/watch?v=abc"))
+    check("shorts nie playlista", !PlaylistLogic.looksLikePlaylist("https://youtube.com/shorts/xyz"))
+    check("direct nie playlista", !PlaylistLogic.looksLikePlaylist("https://example.com/film.mp4?list=1"))
+    check("soundcloud sets", PlaylistLogic.looksLikePlaylist("https://soundcloud.com/user/sets/mix"))
+    check("hasSingle watch+list", PlaylistLogic.hasSingleVideo("https://www.youtube.com/watch?v=abc&list=PL123"))
+    check("hasSingle czysta playlista false", !PlaylistLogic.hasSingleVideo("https://www.youtube.com/playlist?list=PL123"))
+    check("hasSingle youtu.be+list", PlaylistLogic.hasSingleVideo("https://youtu.be/abc?list=PL123"))
+
+    // playlisty: parsowanie JSON z yt-dlp --flat-playlist (próbka)
+    val sampleJson = """
+        {"_type":"playlist","title":"Moja playlista \u017c\u00f3\u0142ta","playlist_count":3,"entries":[
+          {"_type":"url","id":"aaa111","title":"Pierwszy film","url":"https://www.youtube.com/watch?v=aaa111","duration":125,
+           "thumbnails":[{"url":"https://i.ytimg.com/vi/aaa111/default.jpg"}]},
+          {"_type":"url","id":"bbb222","title":"Drugi \"film\"","duration":3725.0},
+          {"_type":"url","id":"ccc333","title":"Trzeci","webpage_url":"https://www.youtube.com/watch?v=ccc333","thumbnail":"https://i.ytimg.com/vi/ccc333/hq.jpg"}
+        ]}
+    """.trimIndent()
+    val parsed = PlaylistLogic.parsePlaylistJson(sampleJson, Platform.YOUTUBE)
+    check("parsowanie playlisty: tytuł", parsed?.title == "Moja playlista żółta")
+    check("parsowanie playlisty: 3 pozycje", parsed?.entries?.size == 3)
+    check("parsowanie playlisty: total", parsed?.totalCount == 3 && parsed.truncated == false)
+    check("parsowanie playlisty: czas", parsed?.entries?.first()?.durationMs == 125_000L)
+    check("parsowanie playlisty: miniatura", parsed?.entries?.first()?.thumbnailUrl?.contains("aaa111") == true)
+    check("parsowanie playlisty: url z id", parsed?.entries?.get(1)?.url == "https://www.youtube.com/watch?v=bbb222")
+    check("parsowanie playlisty: cudzysłów w tytule", parsed?.entries?.get(1)?.title == "Drugi \"film\"")
+    check("parsowanie: pojedynczy film to nie playlista",
+        PlaylistLogic.parsePlaylistJson("{\"_type\":\"video\",\"title\":\"Film\"}", Platform.YOUTUBE) == null)
+    check("parsowanie: śmieci", PlaylistLogic.parsePlaylistJson("to nie json", Platform.YOUTUBE) == null)
+    check("parsowanie: pusty", PlaylistLogic.parsePlaylistJson("", Platform.YOUTUBE) == null)
+
+    // playlisty: limit 200
+    val bigEntries = (1..250).joinToString(",") { i ->
+        "{\"_type\":\"url\",\"id\":\"id$i\",\"title\":\"Film $i\",\"url\":\"https://www.youtube.com/watch?v=id$i\"}"
+    }
+    val big = PlaylistLogic.parsePlaylistJson(
+        "{\"_type\":\"playlist\",\"title\":\"Duża\",\"playlist_count\":250,\"entries\":[$bigEntries]}",
+        Platform.YOUTUBE
+    )
+    check("limit: pierwsze 200", big?.entries?.size == PlaylistLogic.MAX_ENTRIES)
+    check("limit: truncated", big?.truncated == true && big.totalCount == 250)
+    check("limit: kolejność zachowana", big?.entries?.last()?.title == "Film 200")
+
+    // paczka playlisty: podsumowanie wyników
+    val tracker = BatchTracker()
+    tracker.register("b1", "Playlista", "https://youtube.com/playlist?list=PL1", "YouTube", 3)
+    check("paczka: brak podsumowania w trakcie", tracker.record("b1", "OK") == null)
+    check("paczka: błąd nie kończy paczki", tracker.record("b1", "BLAD") == null)
+    val summary = tracker.record("b1", "ANULOWANO")
+    check("paczka: podsumowanie na końcu", summary != null && summary.downloaded == 1 &&
+        summary.failed == 1 && summary.cancelled == 1 && summary.total == 3)
+    check("paczka: komunikat", summary?.message()?.contains("pobrano 1 z 3") == true)
+    check("paczka: pojedyncze pobranie bez paczki", tracker.record(null, "OK") == null)
+
+    // ikony aplikacji: warianty i dokładnie jeden aktywny alias
+    check("ikony: 8 wariantów", IconVariants.all.size == 8)
+    check("ikony: unikalne id", IconVariants.all.map { it.id }.distinct().size == 8)
+    check("ikony: unikalne aliasy", IconVariants.all.map { it.alias }.distinct().size == 8)
+    check("ikony: domyślna oryginalna", IconVariants.byId(null).id == "original" &&
+        IconVariants.byId("nie-ma-takiej").id == "original")
+    check("ikony: czarna i różowa istnieją",
+        IconVariants.byId("black").label == "Czarna" && IconVariants.byId("pink").label == "Różowa")
+    IconVariants.all.forEach { variant ->
+        val states = IconVariants.enabledStates(variant.id)
+        check("ikony: jeden aktywny alias dla ${variant.id}",
+            states.values.count { it } == 1 && states[variant.alias] == true)
+    }
+
     println()
     println("WYNIK: $ok OK, $fail FAIL")
     if (fail > 0) kotlin.system.exitProcess(1)

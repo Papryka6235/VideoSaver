@@ -25,6 +25,16 @@ następuje wyłącznie na wyraźne działanie użytkownika.
 - **Pobieranie:** kolejka zadań, postęp w procentach, prędkość, szacowany czas,
   anulowanie, powiadomienia z akcją Anuluj, praca w tle (foreground service),
   czytelne komunikaty błędów po polsku.
+- **Playlisty (v1.1.0):** bez stałego przełącznika — zwykły link pobiera się od razu,
+  a link z playlistą (np. YouTube `watch?v=...&list=...` albo `playlist?list=...`)
+  pokazuje okienko „To jest playlista (N filmów)” z wyborem: tylko ten film,
+  wybrane filmy z listy (checkboxy, miniatury, czasy) albo cała playlista.
+  Filmy pobierają się po kolei wybranym formatem i jakością, błąd jednego nie
+  zatrzymuje reszty, a na końcu jest podsumowanie w historii i powiadomieniu.
+  Limit: maks. 200 filmów z jednej playlisty (przy dłuższej pobierze pierwsze 200).
+- **Ikona aplikacji (v1.1.0):** w zakładce Więcej wybór koloru ikony na ekranie
+  głównym — oryginalna różowo-czerwona, czarna, różowa, biała, niebieska,
+  fioletowa, zielona i złota (ten sam design, activity-alias).
 - **Więcej:** domyślna jakość i format, 3 motywy kolorystyczne, powiadomienia,
   tryb oszczędzania danych (maks. 480p), pobieranie tylko przez Wi-Fi,
   zarządzanie pamięcią, historia pobierania, aktualizacja silnika yt-dlp,
@@ -72,6 +82,9 @@ Aplikacja Seal była inspiracją architektury silnika; kod Seal nie był kopiowa
 
 ## Zmiany
 
+- **v1.1.0** — pobieranie playlist z wyborem filmów (bez przełącznika, limit 200,
+  podsumowanie paczki) oraz wybór koloru ikony aplikacji w zakładce Więcej
+  (8 wariantów, activity-alias).
 - **v1.0.1** — kompaktowy ekran główny mieszczący się bez przewijania na
   Galaxy A25; naprawione niewidoczne pole linku i przycisk MP3 (błąd szerokości
   w wierszach poziomych), format MP4/MP3 obok siebie, kompaktowy podgląd.

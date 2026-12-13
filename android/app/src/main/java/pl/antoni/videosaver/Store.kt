@@ -39,6 +39,10 @@ class Prefs(context: Context) {
     var engineVersion: String
         get() = p.getString("engineVersion", "") ?: ""
         set(v) = p.edit().putString("engineVersion", v).apply()
+    /** Wybrany wariant kolorystyczny ikony aplikacji (id z IconVariants). */
+    var iconVariant: String
+        get() = p.getString("iconVariant", "original") ?: "original"
+        set(v) = p.edit().putString("iconVariant", v).apply()
 }
 
 class Store(context: Context) : SQLiteOpenHelper(context, "videosaver.db", null, 1) {

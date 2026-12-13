@@ -171,3 +171,35 @@ versionName 1.0.1, versionCode 2, ten sam pakiet i keystore — aktualizacja
 z zachowaniem danych i biblioteki. Testy logiki nadal 66 OK / 0 FAIL.
 Do sprawdzenia przez Antoniego: cała główna bez przewijania, widoczne pole
 linku i przycisk MP3, podgląd po „Sprawdź link”.
+
+
+## v1.1.0 (2026-12-13) — playlisty i ikony
+
+- **Playlisty bez przełącznika:** `PlaylistLogic.looksLikePlaylist()` wykrywa link
+  z parametrem `list=` albo ścieżką playlist/sets/album/showcase. Zwykły film
+  pobiera się od razu jak wcześniej. Link playlisty: `Engine.fetchPlaylist()`
+  wykonuje yt-dlp `--flat-playlist --dump-single-json --playlist-end 201`
+  (bez pobierania mediów), JSON parsuje czysty `PlaylistLogic.parsePlaylistJson()`
+  z własnym mini-parserem JSON (`MiniJson`, testowany na JVM na próbce).
+  Okienko „To jest playlista (N filmów)”: Tylko ten film (gdy link ma `v=`),
+  Wybierz filmy (lista z checkboxami, miniaturami i czasami, zaznacz/odznacz
+  wszystkie, licznik), Cała playlista. Limit 200 pozycji — dłuższa playlista
+  pobiera pierwsze 200 z komunikatem. Link, który tylko wygląda na playlistę
+  (silnik nie zwraca listy albo <2 pozycji), pobiera się normalnie jako jeden film.
+  Błąd sprawdzania (np. brak internetu) przy linku z filmem oferuje
+  „Pobierz tylko ten film”.
+- **Paczka pobrań:** zadania playlisty mają `batchId`; `BatchTracker` liczy
+  wyniki, błąd/anulowanie jednego filmu nie zatrzymuje kolejki, na końcu jedno
+  podsumowanie w historii i powiadomieniu (bez powiadomień per plik).
+  Kolejka >5 zadań pokazuje jedną kartę podsumowania z „Anuluj kolejkę”
+  zamiast setek kart. Pojedyncze pozycje nadal pobierane z `--no-playlist`.
+- **Ikony aplikacji:** 8 wariantów kolorystycznych tego samego designu
+  (oryginalna, czarna, różowa, biała, niebieska, fioletowa, zielona, złota)
+  jako adaptacyjne foreground/background (wektory generowane z tego samego
+  kształtu) + `activity-alias` w manifeście, dokładnie jeden włączony naraz.
+  Zmiana w Więcej → Ikona aplikacji: najpierw włączany nowy alias, potem
+  wyłączane pozostałe (`DONT_KILL_APP`), wybór zapisany w `Prefs.iconVariant`.
+  MainActivity nie ma już filtra LAUNCHER — wejście z launchera idzie przez aliasy.
+- Testy logiki: 107 OK / 0 FAIL (playlisty, limit, paczka, ikony).
+  Prawdziwe pobranie playlisty i zmiana ikony w launcherze Samsunga
+  do weryfikacji na Galaxy A25.

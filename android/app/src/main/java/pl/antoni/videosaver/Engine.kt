@@ -227,6 +227,31 @@ object Engine {
         }
     }
 
+    /**
+     * Sprawdza, czy link jest playlistą (yt-dlp --flat-playlist, bez pobierania mediów).
+     * Blokujące — wołać poza wątkiem UI. Zwraca null, gdy to nie playlista.
+     * [processId] pozwala anulować sprawdzanie przez cancelPlaylistCheck().
+     */
+    fun fetchPlaylist(context: Context, url: String, processId: String): PlaylistInfo? {
+        val platform = Logic.detectPlatform(url)
+        if (platform == Platform.DIRECT) return null
+        if (!ensureReady(context)) throw IllegalStateException(initError ?: "Silnik pobierania nie jest gotowy.")
+        val request = YoutubeDLRequest(url)
+        request.addOption("--flat-playlist")
+        request.addOption("--dump-single-json")
+        request.addOption("--no-warnings")
+        request.addOption("--ignore-errors")
+        request.addOption("--socket-timeout", "30")
+        // jedna pozycja ponad limit, żeby wykryć playlistę dłuższą niż limit
+        request.addOption("--playlist-end", (PlaylistLogic.MAX_ENTRIES + 1).toString())
+        val response = YoutubeDL.getInstance().execute(request, processId)
+        return PlaylistLogic.parsePlaylistJson(response.out, platform)
+    }
+
+    fun cancelPlaylistCheck(processId: String) {
+        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+    }
+
     fun buildRequest(url: String, format: String, height: Int, outputTemplate: String): YoutubeDLRequest {
         val request = YoutubeDLRequest(url)
         request.addOption("--no-playlist")
